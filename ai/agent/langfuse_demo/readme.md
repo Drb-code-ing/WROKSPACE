@@ -25,3 +25,6 @@ Agent 的全链路检测，以及跑效果评估(evaluation)的实验
 
   OpenTelemetry 集成 就是一套统一标准，用来给程序埋点，自动采集日志、指标、链路追踪数据，不管什么语言、组件都能用，方便排查服务问题。
   @langfuse/otel 集成 OpenTelemetry 标准到langfuse 中，方便在 agent 中使用。
+
+## evaluation 评估
+- 编写尽可能比较全面的评估数据集

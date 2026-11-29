@@ -9,6 +9,7 @@ import { NodeSDK } from "@opentelemetry/sdk-node"
 // 多个有父子关系的span 拼在一起，就是整条链路 trace
 import { LangfuseSpanProcessor } from "@langfuse/otel"
 
+// 导出器，把采集到的链路span 转发给 langfuse，用来记录大模型调用轨迹
 export const langfuseSpanProcessor = new LangfuseSpanProcessor({
   publicKey: process.env.LANGFUSE_PUBLIC_KEY,
   secretKey: process.env.LANGFUSE_SECRET_KEY,
