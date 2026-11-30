@@ -106,6 +106,11 @@ export class AuthService {
     return this.buildLoginResult(user);
   }
 
+  // 获取当前登录用户信息（按 sub 重新查库，拿最新的角色/权限/团队）
+  async getMe(userId: string): Promise<AuthUser> {
+    return this.userService.buildAuthUser(userId);
+  }
+
   private buildLoginResult(user: AuthUser): LoginResult {
     return {
       accessToken: this.signAccessToken(user),
@@ -114,5 +119,11 @@ export class AuthService {
       userInfo: user,
       expiresIn: Number(this.accessExpiresSeconds()),
     };
+  }
+
+  // 获取所有审核员ID
+  async getReviewerIds(): Promise<string[]> {
+    // 具体sql 操作下次写
+    return ['111'];
   }
 }

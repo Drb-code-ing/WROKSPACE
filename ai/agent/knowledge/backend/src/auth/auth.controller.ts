@@ -1,14 +1,18 @@
-import { Controller, Post, Body, Get, Req } from '@nestjs/common';
+import { Controller, Post, Body, Get } from '@nestjs/common';
 import { AuthService } from './auth.service';
 import { LoginDto, RefreshTokenDto } from './dto/auth.dto';
+// 自定义装饰器 标记是否需要鉴权
 import { Public } from './decorators/public.decorator';
-import type { AccessTokenPayload, AuthedRequest } from './guards/jwt-auth.guard';
+import { CurrentUser } from './decorators/current-user.decorator';
+import type { AccessTokenPayload } from './guards/jwt-auth.guard';
+import { Roles } from './decorators/roles.decorator';
+import { RoleCode } from '../common/constants/roles';
 
 @Controller('auth')
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
-  @Public()
+  @Public() // 公开接口，不需要鉴权
   @Post('login')
   login(@Body() loginDto: LoginDto) {
     return this.authService.login(loginDto);
@@ -22,7 +26,13 @@ export class AuthController {
 
   // 请求进来，触发全局 APP_GUARD JWT 守卫，通过后返回当前登录用户
   @Get('me')
-  me(@Req() request: AuthedRequest): AccessTokenPayload | undefined {
-    return request.user;
+  me(@CurrentUser() user: AccessTokenPayload) {
+    return this.authService.getMe(user.sub);
+  }
+
+  @Get('reviewer-ids')
+  @Roles(RoleCode.Admin, RoleCode.REVIEWER)
+  getReviewerIds() {
+    return this.authService.getReviewerIds();
   }
 }

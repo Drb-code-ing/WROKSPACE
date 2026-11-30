@@ -205,3 +205,25 @@ refreshToken 过期 -> 重新登录
 ### 守卫
 如果接口需要权限，没有accessToken 或者过期，直接拒绝访问，到不了控制器
 用户 -> AuthGuard(中间件) authorization -> verify user -> /play
+
+## 权限守卫
+- 是否登录
+  - /auth/login ... 不需要鉴权
+  - /auth/me ... 需要鉴权
+### 步骤
+1. auth module 配置全局守卫 JwtAuthGuard
+2. passport 策略
+3. canActivate 方法 true/false 是否放行
+4. 新增策略文件 jwt.strategy.ts
+
+
+- 是否有权限
+  /user/:id delete 需要检查permission
+
+- decorators 自定义装饰器
+  - public 免登录守卫，metadata 标记为public
+  - current-user 基于 createParamDecorator
+    context.switchToHttp().getRequest<{ user: AuthUser }>().user
+
+## permission 守卫
+- 鉴权升级

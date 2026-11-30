@@ -133,6 +133,7 @@ export class UserService {
     );
     return await this.toAuthUser(user, roles, permissions);
   }
+
   // 根据用户ID查询用户，不存在抛出异常
   async findByIdOrThrow(userId: string): Promise<UserEntity> {
     const user = await this.userRepo.findOne({
@@ -142,5 +143,12 @@ export class UserService {
       throw new NotFoundException('用户不存在');
     }
     return user;
+  }
+
+  // 删除用户
+  async deleteUser(userId: string): Promise<void> {
+    const user = await this.findByIdOrThrow(userId);
+    user.deleted = true;
+    await this.userRepo.save(user);
   }
 }

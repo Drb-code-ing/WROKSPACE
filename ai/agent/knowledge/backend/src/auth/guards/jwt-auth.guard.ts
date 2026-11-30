@@ -1,10 +1,10 @@
 import {
   CanActivate,
-  ExecutionContext,
+  ExecutionContext, // 请求上下文 包含请求、响应、路由信息
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
-import { Reflector } from '@nestjs/core';
+import { Reflector } from '@nestjs/core'; // 用来读取装饰器挂载在类/方法上的元数据
 import { JwtService } from '@nestjs/jwt';
 import type { Request } from 'express';
 import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
@@ -29,8 +29,8 @@ export class JwtAuthGuard implements CanActivate {
   canActivate(context: ExecutionContext): boolean {
     // @Public() 标记的接口直接放行（登录、刷新、健康检查）
     const isPublic = this.reflector.getAllAndOverride<boolean>(IS_PUBLIC_KEY, [
-      context.getHandler(),
-      context.getClass(),
+      context.getHandler(), // 路由处理函数
+      context.getClass(), // 控制器类
     ]);
     if (isPublic) return true;
 
@@ -51,7 +51,7 @@ export class JwtAuthGuard implements CanActivate {
 
     // 防止 refreshToken 被当成 accessToken 调用业务接口
     if (payload.type !== 'access') {
-      throw new UnauthorizedException('令牌类型错误');
+      throw new UnauthorizedException('无效的access token');
     }
 
     request.user = payload;
