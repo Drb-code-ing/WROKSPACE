@@ -2,7 +2,7 @@
 
 > 项目：Knowledge Hub（NestJS 11 + TypeORM + PostgreSQL/pgvector + React 19 + antd 6）
 > 范围：用户 / 角色 / 权限 / 团队 四块数据模型，以及登录、鉴权、权限计算的完整链路。
-> 状态：RBAC 数据层、权限计算、JWT 双 Token 签发与刷新、全局认证守卫均已完成；接口级权限（PermissionGuard）与 refreshToken 白名单为下一步。
+> 状态：RBAC 数据层、权限计算、JWT 双 Token 签发与刷新、四层全局守卫（认证 → 加载用户 → 角色 → 权限）均已完成；refreshToken 白名单、权限版本号与前端拦截器为下一步。
 
 ---
 
@@ -395,22 +395,39 @@ if (isAdmin) {
 
 为什么要有这一步：管理员权限涉及系统配置类接口，如果漏配一条 `kh_role_permission` 数据，管理员会被“锁在门外”；用常量兜底，保证超管永远可用，同时避免把上百条权限逐条插库。
 
-### 7.3 请求鉴权（已实现）
+### 7.3 守卫链：认证 → 加载用户 → 角色 → 权限（已实现）
 
-认证交给全局守卫 `JwtAuthGuard`，通过 `APP_GUARD` 注册在 `AuthModule`，所有接口默认都要登录：
+Nest 的 `APP_GUARD` 是**按注册顺序依次执行**的，全部返回 `true` 才进入 Controller。项目把一次请求拆成四段，每段只解决一个问题：
+
+```
+请求
+ ├─ JwtAuthGuard      验签：你是谁？             失败 → 401
+ ├─ UserLoaderGuard   查库：加载完整用户          失败 → 401
+ ├─ RolesGuard        角色：岗位够不够？          失败 → 403
+ └─ PermissionGuard   权限点：这个操作能做吗？    失败 → 403
+ → Controller
+```
+
+注册在 `AuthModule`，数组顺序就是执行顺序：
 
 ```ts
 // auth.module.ts
 providers: [
   AuthService,
-  { provide: APP_GUARD, useClass: JwtAuthGuard },
+  { provide: APP_GUARD, useClass: JwtAuthGuard },      // 1. 认证
+  { provide: APP_GUARD, useClass: UserLoaderGuard },   // 2. 加载用户
+  { provide: APP_GUARD, useClass: RolesGuard },        // 3. 角色
+  { provide: APP_GUARD, useClass: PermissionGuard },   // 4. 权限
 ]
 ```
 
+为什么拆成四个而不是塞进一个类里？每层职责单一，能单独测试、单独替换。以后要加“租户隔离”“IP 白名单”，只是再插一个守卫，不用改已有逻辑。
+
+#### 7.3.1 JwtAuthGuard：只负责验签
+
 ```ts
-// auth/guards/jwt-auth.guard.ts（核心逻辑）
 canActivate(context: ExecutionContext): boolean {
-  // 1. @Public() 标记的接口直接放行（登录、刷新）
+  // 1. @Public() 标记的接口直接放行（登录、刷新、健康检查）
   const isPublic = this.reflector.getAllAndOverride<boolean>(IS_PUBLIC_KEY, [
     context.getHandler(),
     context.getClass(),
@@ -435,22 +452,9 @@ canActivate(context: ExecutionContext): boolean {
     throw new UnauthorizedException('令牌类型错误');
   }
 
-  request.user = payload;   // 挂到请求上，Controller 直接取
+  request.user = payload;   // 只挂身份，不查库
   return true;
 }
-```
-
-```
-请求 → JwtAuthGuard（认证：你是谁）
-        ├─ @Public() → 放行
-        ├─ 无 token / 签名错 / 过期 → 401
-        ├─ type !== 'access' → 401
-        └─ request.user = { sub, username, type: 'access' }
-     → PermissionGuard / RolesGuard（授权：你能不能）
-        ├─ @Roles('ROLE_REVIEWER')
-        ├─ @RequirePermissions('document:review')
-        └─ 失败 → 403
-     → Controller
 ```
 
 两个关键设计：
@@ -458,7 +462,159 @@ canActivate(context: ExecutionContext): boolean {
 1. **顺序不能反**：先认证再授权，否则权限校验拿不到用户身份；
 2. **`@Public()` 是必须的**：全局守卫会把 `/auth/login` 也拦住，没有这个装饰器就会“登录需要先登录”的死循环。
 
-`/auth/me` 就是一个最小验证：不带 token 访问 401，带上 token 返回 payload。
+`getAllAndOverride` 会依次在**方法**和**类**上找标记，第一个有值的生效，所以 `@Public()` 既能标在单个接口上，也能标在整个 Controller 上。
+
+#### 7.3.2 UserLoaderGuard：把 sub 换成完整用户
+
+这是整套守卫链里**唯一查库的一层**。
+
+JWT 是无状态的，验签后手里只有：
+
+```ts
+{ sub: '1000000000000000001', username: 'admin', type: 'access' }
+```
+
+没有角色、没有权限、没有团队。而后面两个守卫要读的恰恰是这些，所以中间必须有一个“把身份证换成完整档案”的环节：
+
+```ts
+@Injectable()
+export class UserLoaderGuard implements CanActivate {
+  constructor(
+    private readonly userService: UserService,
+    private readonly reflector: Reflector,
+  ) {}
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    // @Public() 接口没有登录态，直接跳过，避免多余查库
+    const isPublic = this.reflector.getAllAndOverride<boolean>(IS_PUBLIC_KEY, [
+      context.getHandler(),
+      context.getClass(),
+    ]);
+    if (isPublic) return true;
+
+    const request = context.switchToHttp().getRequest<LoaderRequest>();
+    const payload = request.user as AccessPayload | undefined;
+    if (!payload?.sub) throw new UnauthorizedException('未登录');
+
+    // 按 sub 查库：角色、权限、团队一次拿全，直接覆盖 payload
+    request.user = await this.userService.buildAuthUser(payload.sub);
+    return true;
+  }
+}
+```
+
+三个细节：
+
+1. **必须判断 `@Public()`**，否则登录接口没有 `user`，会被这里直接 401；
+2. `buildAuthUser` 内部会校验 `status !== 1`，**被禁用的人即使 token 还没过期也进不来**，这是纯 JWT 做不到的；
+3. 覆盖后，`request.user` 的类型从 `AccessTokenPayload` 变成了 `AuthUser`，后面的守卫只读内存对象，不再查库。
+
+代价：每个受保护请求约 5 次查询（用户 1 + 角色 1 + 权限 2 + 团队 2）。优化见 7.3.6。
+
+#### 7.3.3 RolesGuard：岗位级粗粒度
+
+`@Roles` 把角色码写进路由元数据：
+
+```ts
+export const ROLES_KEY = 'roles';
+export const Roles = (...roles: RoleCodeValue[]) =>
+  SetMetadata(ROLES_KEY, roles);
+```
+
+```ts
+@Get('reviewer-ids')
+@Roles(RoleCode.Admin, RoleCode.REVIEWER)
+getReviewerIds() { ... }
+```
+
+守卫的核心只有一行：
+
+```ts
+const ok = requiredRoles.some((role) => user.roles.includes(role));
+```
+
+`some` 表示**满足其一即可**（`ROLE_ADMIN` 或 `ROLE_REVIEWER` 都行）。如果业务要求“必须同时具备”，要改成 `every`。这个选择直接决定装饰器的语义，写之前先想清楚，别到联调时才发现理解不一致。
+
+#### 7.3.4 PermissionGuard：权限点级细粒度
+
+```ts
+@Delete(':id')
+@RequirePermission('system:user')
+deleteUser(@Param('id') id: string) { ... }
+```
+
+```ts
+if (!required) return true;                            // 没标注 → 不拦
+if (user.roles.includes(RoleCode.Admin)) return true;  // 超管兜底
+const owned = new Set(user.permissions ?? []);
+const ok = required.some((p) => owned.has(p));
+if (!ok) throw new ForbiddenException('用户权限不足');
+```
+
+这里最容易误解的是 `some` 这一行：它比较的是**两个不同的集合**。
+
+| 变量 | 含义 | 来源 |
+|---|---|---|
+| `required` | 这个**接口**要求的权限 | `@RequirePermission(...)` |
+| `owned` | 这个**用户**拥有的权限 | 登录时算出的 `user.permissions` |
+
+所以不是“用户没权限才拦”，而是“**接口要的权限，用户一个都没有**才拦”。用户有 10 个权限，但这 10 个都不是当前接口要的，照样 403。
+
+角色与权限的分工：
+
+- 角色适合“整块”控制（审核员能不能进审核台）；
+- 权限点适合“单个操作”（能不能删用户）；
+- 两者可以叠加，但**不要用两种方式定义同一件事**，否则改一处忘另一处，排查成本极高。
+
+#### 7.3.5 守卫链上踩过的三个坑
+
+**坑 1：`request.user` 的类型在三个文件里不一致**
+
+```ts
+// jwt-auth.guard.ts
+type AuthedRequest = Request & { user?: AccessTokenPayload };  // { sub, username, type }
+// roles.guard.ts / permission.guard.ts
+getRequest<{ user?: AuthUser }>()                              // { userId, roles, permissions, ... }
+```
+
+TypeScript 不会报错，因为每个文件都只相信自己写的类型。但运行时只有一个 `request.user`，在 `UserLoaderGuard` 之前它里面根本没有 `roles`。
+
+后果很隐蔽：代码能编译、能启动，一调用就发现**管理员也被 403**。这就是为什么 7.3.2 那一层不是可选项。
+
+**坑 2：守卫忘了 `@Injectable()`**
+
+```ts
+// 错误
+export class RolesGuard implements CanActivate {
+  constructor(private readonly reflector: Reflector) {}
+```
+
+能编译，但启动 schema 初始化时会报：
+
+```
+Nest can't resolve dependencies of the RolesGuard (?).
+Please make sure that the argument Reflector at index [0] is available
+```
+
+原因：Nest 靠装饰器生成的 `design:paramtypes` 元数据才知道构造函数要注入什么。没有 `@Injectable()` 就没有这份元数据。**Guard、Pipe、Interceptor 全都是这个规则。**
+
+另外，`@Injectable()` 写两遍不会报错，但没有任何意义，纯属冗余。
+
+**坑 3：`@Public()` 要在每个守卫里判断**
+
+`@Public()` 只是一个元数据标记，**不会自动生效**。每个守卫都得自己读一次 `IS_PUBLIC_KEY`，否则新加的守卫会把登录接口拦下来。这也是为什么四个守卫里前三层都有一段相同的 `isPublic` 判断——重复是必要的，因为它保护的是不同的执行阶段。
+
+#### 7.3.6 每请求查库的代价与优化
+
+`UserLoaderGuard` 让每个受保护请求多出约 5 次查询。学习和小流量阶段完全够用，QPS 上来后按这个顺序优化：
+
+| 方案 | 做法 | 权限一致性 |
+|---|---|---|
+| 短 TTL 缓存 | `Redis: user:auth:{sub}`，TTL 30~60 秒 | 最多延迟 1 分钟 |
+| 权限版本号 | 用户表加 `perm_version`；token 带版本，不一致才重建缓存 | 改权限即时生效 |
+| 事件驱动失效 | 改角色/权限时主动删缓存 | 即时，但要多写一份失效逻辑 |
+
+注意一个容易走偏的思路：**不能只把权限塞进 token 就完事**。那样改了权限要等 token 过期才生效，正好抵消双 token“短期凭证 + 可撤销”的设计初衷。缓存 + 版本号才是兼顾性能和一致性的做法。
 
 ### 7.4 数据权限（第三种维度）
 
@@ -618,6 +774,29 @@ bcrypt 的哈希串 `$2a$10$<22字符盐><31字符摘要>` 自带盐：验证时
 
 结论：**双 Token 是唯一同时拿到“免查库 + 可撤销”的方案**——短命的 accessToken 负责性能，可撤销的 refreshToken 负责安全。生产环境推荐 refreshToken 放 `HttpOnly + Secure + SameSite` Cookie，accessToken 放前端内存。
 
+#### 顺带：Cookie 到底怎么“删除”
+
+做 cookie-session 演示时最容易卡住的一点：**HTTP 协议里没有“删除 Cookie”这条指令**。
+
+服务端的 session 存在普通对象里，可以直接删：
+
+```js
+delete sessionStore[sid];   // 真删除
+```
+
+但浏览器里的 Cookie 只能靠“覆盖”：
+
+```js
+res.writeHead(302, {
+  Location: '/login',
+  'Set-Cookie': 'sid=; HttpOnly; Max-Age=0; Path=/',
+});
+```
+
+浏览器收到一条 `name`、`Path`、`Domain` 都相同的 `Set-Cookie`，且 `Max-Age=0`，才会把它从存储里移除。三者缺一个，浏览器就当成“另一个 Cookie”，旧的根本删不掉。
+
+所以登出必须两件事一起做：服务端 `delete` 让钥匙作废，浏览器 `Max-Age=0` 让它别再随身携带。只做前者是“假登出”（旧 sid 被别人复制后仍可使用），只做后者是“钥匙扔了但锁还开着”。这也正是无状态 JWT 难以“立即登出”的根源——服务端没有那个可以 `delete` 的对象。
+
 ---
 
 ## 九、一整套流程演示
@@ -656,15 +835,20 @@ curl http://localhost:3000/auth/me \
   -H "Authorization: Bearer eyJhbGciOi..."
 ```
 
+`/auth/me` 会走完整守卫链：`JwtAuthGuard` 验签 → `UserLoaderGuard` 按 `sub` 查库 → Controller 返回完整用户：
+
 ```json
 {
-  "sub": "1000000000000000001",
+  "userId": "1000000000000000001",
   "username": "admin",
-  "type": "access",
-  "iat": 1763600000,
-  "exp": 1763600900
+  "realName": "系统管理员",
+  "roles": ["ROLE_ADMIN", "ROLE_REVIEWER"],
+  "permissions": ["document:list", "document:review", "system:user"],
+  "teamIds": ["8000000000000000001", "8000000000000000002"]
 }
 ```
+
+注意它返回的**不是 token 里的 payload**。早期版本这里直接回显 `{ sub, username, type }`，那样只能看到登录那一刻的旧数据；现在每次请求都重新查库，用户被禁用、角色被调整都会立刻反映出来。
 
 不带 token 或 token 过期：
 
@@ -672,7 +856,48 @@ curl http://localhost:3000/auth/me \
 { "statusCode": 401, "message": "未登录" }
 ```
 
-### 9.3 刷新
+### 9.3 角色与权限守卫
+
+两个守卫对应两种粒度，接口上加个装饰器就行：
+
+```ts
+// 岗位级：满足其中任意一个角色即可
+@Get('reviewer-ids')
+@Roles(RoleCode.Admin, RoleCode.REVIEWER)
+getReviewerIds() { ... }
+
+// 权限点级：需要具体的能力
+@Delete(':id')
+@RequirePermission('system:user')
+deleteUser(@Param('id') id: string) { ... }
+```
+
+实测三种情况：
+
+```bash
+# ① 不带 token → 401（JwtAuthGuard 直接拦下，到不了角色校验）
+curl -i http://localhost:3000/auth/reviewer-ids
+
+# ② 普通用户 → 403（认证通过，但角色不匹配）
+curl -i http://localhost:3000/auth/reviewer-ids \
+  -H "Authorization: Bearer <user_token>"
+
+# ③ 管理员 → 200
+curl -i http://localhost:3000/auth/reviewer-ids \
+  -H "Authorization: Bearer <admin_token>"
+```
+
+状态码本身就是排查线索：
+
+| 状态 | 含义 | 卡在哪一层 |
+|---|---|---|
+| 401 | 未登录 / token 无效 / 已过期 | JwtAuthGuard |
+| 403 | 已登录，但角色或权限不够 | RolesGuard / PermissionGuard |
+| 200 | 四层全过 | Controller |
+
+**401 和 403 不能混用**：401 是“我不知道你是谁”，403 是“我知道你是谁，但你不能干这个”。前端拦截器正是靠这个区分——401 去刷新 token，403 直接提示无权限。
+
+### 9.4 刷新
 
 ```bash
 curl -X POST http://localhost:3000/auth/refresh \
@@ -682,13 +907,13 @@ curl -X POST http://localhost:3000/auth/refresh \
 
 刷新会**重新查库**计算角色/权限/团队，所以返回的 `userInfo` 是最新的；用户被禁用时此接口直接 401。
 
-### 9.4 权限变更后的效果
+### 9.5 权限变更后的效果
 
 - 管理员在后台给“审核员”角色新增 `document:export` → 写 `kh_role_permission` 一行；
 - 该角色下所有用户在下一次刷新 token 后获得新权限；
 - 如果要求“立即生效”，把 `permVersion` 放进 token 并在 Guard 比对（多一次 Redis 读）。
 
-### 9.5 前端如何使用
+### 9.6 前端如何使用
 
 1. 登录成功后存 token（access 放内存，refresh 放安全存储）；
 2. axios 拦截器统一加 `Authorization`；
@@ -723,6 +948,18 @@ PostgreSQL 部分唯一索引：`UNIQUE (username) WHERE deleted = false`。
 **Q8：关联表为什么不用复合主键？**
 可以，但独立 `id` 更利于审计、日志引用、单条删除；复合唯一索引负责防重，两者并不冲突。
 
+**Q9：为什么全局守卫要拆成四个，不能一个类写完？**
+可以写成一个，但会变成上帝类：验签、查库、角色、权限四件事耦合在一起，改任何一处都得动它。拆开后每层可单独测试、单独替换，加新维度（租户、IP、限流）只是再插一个守卫。代价是注册顺序必须维护好：认证 → 加载用户 → 角色 → 权限，顺序错了要么拿不到 `user`，要么权限校验形同虚设。
+
+**Q10：`request.user` 里到底该放什么？**
+要分清“身份”和“档案”。JWT 验签只能给你身份（`sub`），完整的角色/权限必须查库或查缓存。常见做法是：认证守卫挂 `sub`，紧跟一个加载守卫把它替换成完整用户对象，后续守卫和 Controller 读同一份。**最容易踩的坑是几个守卫各自声明不同的 `request.user` 类型**——TS 不报错，运行时全是 `undefined`。
+
+**Q11：RolesGuard 和 PermissionGuard 有必要同时存在吗？**
+看系统规模。小系统只有角色就够；一旦出现“角色相同但个别操作要单独授权”，就需要权限点。两者叠加时，角色管“进不进得去”，权限点管“进去后能不能做具体动作”。关键是**不要用两种方式定义同一件事**，否则改一处忘另一处，最后没人说得清某个按钮为什么是灰的。
+
+**Q12：为什么守卫忘了 `@Injectable()` 编译能过、启动才报错？**
+Nest 靠装饰器生成的 `design:paramtypes` 元数据判断构造函数要注入什么。没有 `@Injectable()` 就没有这份元数据，依赖解析发生在启动阶段，所以 TS 和编译都不报错，直到容器初始化才抛 `Nest can't resolve dependencies`。Guard、Pipe、Interceptor 都是同一规则。
+
 ---
 
 ## 十一、当前进度与下一步
@@ -734,18 +971,20 @@ PostgreSQL 部分唯一索引：`UNIQUE (username) WHERE deleted = false`。
 - `UserModule` / `TeamModule` / `AuthModule` 拆分与依赖注入；
 - 登录校验链路：状态、邮箱、bcrypt、角色编码、权限编码、可访问团队；
 - 权限计算：角色并集 ∪ 直授 ∪ 管理员兜底；
-- JWT 双 token 签发（`/auth/login`），有效期从 `.env` 读取并换算秒数；
-- `/auth/refresh` 刷新：验签后重新查库计算权限；
-- `JwtAuthGuard` 全局认证 + `@Public()` 放行，`/auth/me` 已验证可用。
+- JWT 双 token 签发与刷新，有效期从 `.env` 读取并换算秒数；
+- 四层全局守卫：`JwtAuthGuard` → `UserLoaderGuard` → `RolesGuard` → `PermissionGuard`；
+- 四个自定义装饰器：`@Public()` / `@Roles()` / `@RequirePermission()` / `@CurrentUser()`；
+- 接口级鉴权已落地：`/auth/reviewer-ids`（角色）与 `DELETE /user/:id`（权限点）；
+- cookie-session 演示：原生 Node 实现登录、鉴权、登出，用于对比有状态会话。
 
 下一步：
 
 1. **refreshToken 落 Redis**：存 `jti` 白名单，实现登出、踢人、轮换与重放检测；
-2. **`PermissionGuard` + `@RequirePermissions()`**：按 `permission_code` 做接口级鉴权（`permission_type = 3`）；
-3. **`permVersion`**：权限变更即时生效；
-4. **登录限流**：失败次数限制 / 验证码，防在线爆破；
-5. **前端 axios 拦截器**：401 自动刷新并重放请求；
-6. **接口文档**：Swagger 标注鉴权方式。
+2. **`permVersion` + 权限缓存**：把 `UserLoaderGuard` 的多次查询压到 0~1 次；
+3. **登录限流**：失败次数限制 / 验证码，防在线爆破；
+4. **前端 axios 拦截器**：401 自动刷新并重放请求；
+5. **接口文档**：Swagger 标注鉴权方式；
+6. **数据权限落地**：文档查询按 `teamIds` 在 SQL 层过滤。
 
 ---
 
