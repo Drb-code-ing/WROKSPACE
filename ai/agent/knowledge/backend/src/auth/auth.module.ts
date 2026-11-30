@@ -9,6 +9,7 @@ import { APP_GUARD } from '@nestjs/core';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { PermissionGuard } from './guards/permission.guard';
 import { RolesGuard } from './guards/roles.guard';
+import { UserLoaderGuard } from './guards/user-loader.guard';
 
 @Module({
   imports: [
@@ -26,6 +27,10 @@ import { RolesGuard } from './guards/roles.guard';
     {
       provide: APP_GUARD, // 全局守卫
       useClass: JwtAuthGuard, // 守卫方式
+    },
+    {
+      provide: APP_GUARD, // 认证通过后，按 sub 加载完整用户信息
+      useClass: UserLoaderGuard,
     },
     {
       provide: APP_GUARD,
