@@ -2,10 +2,11 @@ import {
   Injectable,
   UnauthorizedException,
   NotFoundException,
+  ConflictException,
 } from '@nestjs/common';
 import { Repository } from 'typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
-import { compare } from 'bcryptjs';
+import { compare, hash } from 'bcryptjs';
 import { UserEntity } from './entities/user.entity';
 import { UserRoleEntity } from './entities/user-role.entity';
 import { RoleEntity } from './entities/role.entity';
@@ -15,6 +16,8 @@ import { UserPermissionEntity } from './entities/user-permission.entity';
 import { PermissionService } from './permission.service';
 import { TeamService } from '../team/team.service';
 import { AuthUser } from '../auth/auth-user.interface';
+import { nextSnowFlakeId } from '../common/snowflake-id';
+import { RoleCode } from '../common/constants/roles';
 
 @Injectable()
 // 导出 UserService，方便auth 等模块鉴权使用
@@ -150,5 +153,89 @@ export class UserService {
     const user = await this.findByIdOrThrow(userId);
     user.deleted = true;
     await this.userRepo.save(user);
+  }
+
+  // 邮箱验证通过后激活用户：置为已验证、启用状态
+  async activateEmail(userId: string): Promise<string> {
+    const user = await this.findByIdOrThrow(userId);
+    if (user.emailVerified === 1) return '邮箱账户已激活，请直接登录';
+    user.emailVerified = 1;
+    user.status = 1;
+    await this.userRepo.save(user);
+    return '邮箱账户激活成功，请登录';
+  }
+
+  // 注册用户
+  async register(input: {
+    username: string;
+    password: string;
+    email?: string;
+    realName?: string;
+    requireEmailVerification?: boolean;
+  }): Promise<{
+    userId: string;
+    message: string;
+    emailVerificationRequired?: boolean;
+  }> {
+    const exists = await this.findByUsername(input.username);
+    if (exists) {
+      throw new ConflictException('用户名已存在');
+    }
+    if (input.email) {
+      const emailExists = await this.findByEmail(input.email);
+      if (emailExists) {
+        throw new ConflictException('邮箱已存在');
+      }
+    }
+
+    // 生成用户雪花ID
+    const userId = nextSnowFlakeId();
+    const needVerify = input.requireEmailVerification ?? !!input.email;
+    // 创建用户实例
+    const user = this.userRepo.create({
+      id: userId,
+      username: input.username,
+      password: await hash(input.password, 10),
+      email: input.email ?? null,
+      realName: input.realName ?? null,
+      status: needVerify ? 0 : 1,
+      emailVerified: needVerify ? 0 : 1,
+    });
+    // 保存用户
+    await this.userRepo.save(user);
+    // 为用户分配角色 最初默认分配 USER 角色
+    await this.assignRole(userId, RoleCode.USER);
+
+    return {
+      userId,
+      message: '注册成功',
+      emailVerificationRequired: needVerify,
+    };
+  }
+
+  // 为用户分配角色
+  async assignRole(userId: string, roleCode: string): Promise<void> {
+    const role = await this.roleRepo.findOne({ where: { roleCode } });
+    if (!role) {
+      throw new NotFoundException(`角色 ${roleCode} 不存在`);
+    }
+    const exists = await this.userRoleRepo.findOne({
+      where: { userId, roleId: role.id },
+    });
+    if (exists) {
+      throw new ConflictException(`用户 ${userId} 已有角色 ${roleCode}`);
+    }
+
+    await this.userRoleRepo.save({
+      userId,
+      roleId: role.id,
+    });
+  }
+
+  // 判断邮箱是否已存在
+  async findByEmail(email: string): Promise<UserEntity | null> {
+    return this.userRepo.findOne({
+      where: { email, deleted: false },
+    });
   }
 }

@@ -10,6 +10,8 @@ import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { PermissionGuard } from './guards/permission.guard';
 import { RolesGuard } from './guards/roles.guard';
 import { UserLoaderGuard } from './guards/user-loader.guard';
+import { EmailActivationService } from './email-activation.service';
+import { EmailService } from './email.service';
 
 @Module({
   imports: [
@@ -24,6 +26,8 @@ import { UserLoaderGuard } from './guards/user-loader.guard';
   controllers: [AuthController],
   providers: [
     AuthService,
+    EmailActivationService,
+    EmailService,
     {
       provide: APP_GUARD, // 全局守卫
       useClass: JwtAuthGuard, // 守卫方式

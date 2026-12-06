@@ -16,10 +16,33 @@ import { RolePermissionEntity } from './user/entities/role-permission.entity';
 import { UserPermissionEntity } from './user/entities/user-permission.entity';
 import { TeamEntity } from './team/entities/team.entity';
 import { TeamMemberEntity } from './team/entities/team-member.entity';
+import { RedisModule } from './redis/redis.module';
+// 邮件服务模块 nodemailer
+import { MailerModule } from '@nestjs-modules/mailer';
 
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true }), // 全局配置模块
+    RedisModule, // 引入 Redis 模型模块
+    // 全局配置邮件服务模块
+    MailerModule.forRootAsync({
+      inject: [ConfigService],
+      useFactory: (config: ConfigService) => ({
+        // 邮件传输配置
+        transport: {
+          host: config.get<string>('MAIL_HOST'),
+          port: Number(config.get<string>('MAIL_PORT')),
+          secure: config.get<string>('MAIL_SECURE') === 'true',
+          auth: {
+            user: config.get<string>('MAIL_USER'),
+            pass: config.get<string>('MAIL_PASS'),
+          },
+        },
+        defaults: {
+          from: config.get<string>('MAIL_FROM'), // 默认发送方邮箱
+        },
+      }),
+    }),
     TypeOrmModule.forRootAsync({
       inject: [ConfigService], // 从配置服务中获取数据库配置
       useFactory: (config: ConfigService) => ({

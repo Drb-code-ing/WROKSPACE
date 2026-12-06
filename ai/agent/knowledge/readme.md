@@ -227,3 +227,10 @@ refreshToken 过期 -> 重新登录
 
 ## permission 守卫
 - 鉴权升级
+
+## 注册功能
+1. redis 结合 ？
+phone, email 验证 ？
+string  emaildrb2007@163.com:code  key: code
+2. dto
+3. service

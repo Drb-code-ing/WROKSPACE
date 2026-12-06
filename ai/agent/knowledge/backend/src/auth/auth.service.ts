@@ -1,10 +1,12 @@
 import { Injectable } from '@nestjs/common';
-import { LoginDto, RefreshTokenDto } from './dto/auth.dto';
+import { LoginDto, RefreshTokenDto, RegisterDto } from './dto/auth.dto';
 import { UserService } from '../user/user.service';
 import { AuthUser } from './auth-user.interface';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
-import { UnauthorizedException } from '@nestjs/common';
+import { UnauthorizedException, BadRequestException } from '@nestjs/common';
+import { EmailActivationService } from './email-activation.service';
+import { EmailService } from './email.service';
 
 // 登录结果
 export interface LoginResult {
@@ -29,6 +31,8 @@ export class AuthService {
     private readonly userService: UserService,
     private readonly jwtService: JwtService,
     private readonly config: ConfigService,
+    private readonly emailActivationService: EmailActivationService,
+    private readonly emailService: EmailService,
   ) {}
 
   async login(dto: LoginDto): Promise<LoginResult> {
@@ -125,5 +129,56 @@ export class AuthService {
   async getReviewerIds(): Promise<string[]> {
     // 具体sql 操作下次写
     return ['111'];
+  }
+
+  // 注册
+  async register(dto: RegisterDto): Promise<{
+    userId: string;
+    message: string;
+    emailVerificationRequired?: boolean;
+  }> {
+    const result = await this.userService.register({
+      ...dto,
+      requireEmailVerification: this.requireEmailVerification(),
+    });
+
+    if (result.emailVerificationRequired && dto.email) {
+      // 发送邮箱验证邮件
+      const token = await this.emailActivationService.createToken(
+        result.userId,
+      );
+      try {
+        await this.emailService.sendActivationEmail(
+          dto.email,
+          dto.username,
+          token,
+        );
+      } catch (error: any) {
+        throw new BadRequestException('发送邮箱验证邮件失败', error);
+      }
+    }
+
+    return {
+      userId: result.userId,
+      message: result.message,
+      emailVerificationRequired: result.emailVerificationRequired,
+    };
+  }
+
+  // 验证邮箱是否需要验证
+  private requireEmailVerification(): boolean {
+    return (
+      this.config.get<string>('REQUIRE_EMAIL_VERIFICATION', 'false') === 'true'
+    );
+  }
+
+  // 验证邮箱
+  async verifyEmail(token: string): Promise<{ message: string }> {
+    const userId = await this.emailActivationService.consumeToken(token);
+    if (!userId) {
+      throw new BadRequestException('激活令牌无效或已过期');
+    }
+    const message = await this.userService.activateEmail(userId);
+    return { message };
   }
 }
