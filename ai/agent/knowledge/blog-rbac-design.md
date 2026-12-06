@@ -1,8 +1,22 @@
 # 企业知识库 RBAC 设计与落地：从建表、ORM 到 JWT 鉴权
 
-> 项目：Knowledge Hub（NestJS 11 + TypeORM + PostgreSQL/pgvector + React 19 + antd 6）
-> 范围：用户 / 角色 / 权限 / 团队 四块数据模型，以及登录、鉴权、权限计算的完整链路。
-> 状态：RBAC 数据层、权限计算、JWT 双 Token 签发与刷新、四层全局守卫（认证 → 加载用户 → 角色 → 权限）均已完成；refreshToken 白名单、权限版本号与前端拦截器为下一步。
+> 项目：Knowledge Hub（NestJS 11 + TypeORM + PostgreSQL/pgvector + Redis + React 19 + antd 6）
+> 范围：用户 / 角色 / 权限 / 团队 四块数据模型，以及注册、登录、鉴权、权限计算、邮箱激活的完整链路。
+> 状态：RBAC 数据层、权限计算、JWT 双 Token、四层全局守卫、注册 + 邮箱激活均已完成；refreshToken 白名单、权限版本号、前端拦截器为下一步。
+
+## 怎么用这篇笔记
+
+按学习顺序走，五条主线：
+
+| 顺序 | 主线 | 对应章节 | 面试怎么讲 |
+|---|---|---|---|
+| 1 | 数据层 | 二、三、四 | “八张表怎么拆、为什么用角色做模板、权限树怎么存” |
+| 2 | 代码落地 | 五、六 | “Entity / Repository / Module 各是什么，DTO 挡在哪一层” |
+| 3 | 身份 | 七 7.1、八 | “登录校验顺序、双 token 怎么分工、payload 放什么” |
+| 4 | 授权 | 七 7.2 ~ 7.4 | “权限怎么算、四层守卫链、数据权限和角色权限的区别” |
+| 5 | 新用户 | 七 7.5、八 8.8 | “注册状态机、激活令牌为什么用 Redis 而不是 JWT” |
+
+复习方法：先看每章末尾的 **面试锚点**，能复述就跳过；卡住再回正文看细节。第十章是追问清单，留到最后自测。
 
 ---
 
@@ -22,6 +36,8 @@
 ```
 
 一句话：**用户只绑定角色，角色绑定权限，权限与用户解耦。**
+
+> **面试锚点**：为什么不把权限直接挂用户，而要引入角色？——为了批量管理。100 人 × 20 权限是 2000 行，新增一个“导出 PDF”权限要写 100 条 INSERT；引入角色后只改角色一行，用户的权限随之变化。
 
 ---
 
@@ -63,6 +79,8 @@
 1. **认证链**：`kh_user` → 校验密码 → 得到身份；
 2. **授权链**：`kh_user` → `kh_user_role` → `kh_role` → `kh_role_permission` → `kh_permission`（函数式：角色权限并集）；
 3. **数据权限链**：`kh_user` → `kh_team_member` / `kh_team.leader_id` → 可见的 `team_id` 集合，用于文档过滤。
+
+> **面试锚点**：八张表怎么分？——四张主数据（user / role / permission / team）+ 四张关系表（三张授权关系 + 团队成员）。三条链路要能立刻说出：认证链、授权链、数据权限链。
 
 ---
 
@@ -119,6 +137,8 @@ Entity 里所有 `bigint` 字段都标注 `transformer: bigintTransformer`，TS 
 ### 3.6 每个表都有的“公共字段”
 
 `status`（0 禁用 / 1 正常）、`deleted`、`created_at`、`updated_at`。统一的好处是：所有查询都能套同一套过滤规则，权限校验也统一判断 `status = 1 AND deleted = false`。
+
+> **面试锚点**：设计取舍说三点就够——`code` 与 `name` 解耦（契约稳定）、关联表用独立主键 + 联合唯一（既能审计又能防重）、软删除用 PostgreSQL 部分唯一索引（MySQL 没有）。
 
 ---
 
@@ -186,6 +206,8 @@ SELECT id FROM sub;
 ### 4.4 `sort` 与稳定排序
 
 前端菜单顺序不能依赖 `id`（雪花不保证业务顺序）或创建时间，必须显式 `sort` 字段，`ORDER BY sort ASC, id ASC` 保证稳定。
+
+> **面试锚点**：权限树怎么存、怎么查最快？——邻接表 `parent_id` 存储；权限量小，所以全量查库后在内存按 `parent_id` 建树，不搞递归 CTE。`permission_type` 分菜单/按钮/接口三层，其中**只有接口权限是安全边界**。
 
 ---
 
@@ -271,27 +293,21 @@ return rows.map((item) => item.roleCode);
 “查用户能访问的团队”需要两个来源：成员关系 + 负责人身份。如果写成循环查详情，就是典型 N+1。项目里的做法：
 
 ```ts
+// ① 两个来源并行查：成员关系 + 负责人身份
 const [memberRows, ledRows] = await Promise.all([
   this.teamMemberRepo.createQueryBuilder('tm')
     .select('tm.team_id', 'teamId')
     .where('tm.user_id = :userId', { userId })
-    .getRawMany<{ teamId: string | number }>(),
-  this.teamRepo.find({
-    where: { leaderId: userId, deleted: false },
-    select: ['id'],
-  }),
+    .getRawMany<{ teamId: string }>(),
+  this.teamRepo.find({ where: { leaderId: userId, deleted: false }, select: ['id'] }),
 ]);
 
-const ids = [...new Set([
-  ...memberRows.map((r) => r.teamId),
-  ...ledRows.map((r) => r.id),
-])];
+// ② 合并去重：负责人通常也在成员表里
+const ids = [...new Set([...memberRows.map((r) => r.teamId), ...ledRows.map((r) => r.id)])];
 if (ids.length === 0) return [];
 
-const teams = await this.teamRepo.find({
-  where: { id: In(ids), deleted: false },
-  select: ['id', 'teamName'],
-});
+// ③ 回表批量查，顺带过滤已解散的团队
+const teams = await this.teamRepo.find({ where: { id: In(ids), deleted: false }, select: ['id', 'teamName'] });
 return teams.map((t) => String(t.id));
 ```
 
@@ -301,6 +317,8 @@ return teams.map((t) => String(t.id));
 - **必须去重**：负责人通常也在成员表里，两个结果天然重叠；
 - **最后一次回表**用 `IN` 批量查，并过滤 `deleted`（成员关系可能还在，但团队已解散）；
 - `select` 只取需要的列，减少 IO 与序列化成本。
+
+> **面试锚点**：Entity 是“表在代码里的类型化声明”，Repository 是“操作这张表的工具”；`forFeature` 在本模块注册 Repository，`exports` 之后才能被别的模块注入；联表只取一列用 QueryBuilder + `getRawMany`，多来源合并用 `Promise.all` + `Set` 去重避免 N+1。
 
 ---
 
@@ -331,6 +349,8 @@ return teams.map((t) => String(t.id));
 - `transform`：把裸 JSON 变成 DTO 实例，装饰器才生效；
 - `whitelist` + `forbidNonWhitelisted`：**多传字段直接 400**，从根上防“前端偷偷传 `roles: ['ROLE_ADMIN']`”这类越权赋值；
 - `enableImplicitConversion`：`"1"` → `1` 这类类型转换。
+
+> **面试锚点**：三层对象要分清——DTO 是接口边界（只带明文入参，绝不回传密码）、Entity 是表映射（带 hash）、VO 是业务对象。`whitelist` + `forbidNonWhitelisted` 能从根上挡住“前端偷偷传 `roles`”这类越权赋值。
 
 ---
 
@@ -629,6 +649,107 @@ where: {
 
 **过滤必须发生在 SQL 层**，不能查出来再在内存里删，否则日志、缓存、分页都会泄露。
 
+### 7.5 注册与邮箱激活（已实现）
+
+登录解决“老用户怎么进来”，注册解决“新用户怎么进来”。它比登录多两件事：**账号初始状态**和**邮箱归属确认**。
+
+#### 7.5.1 完整链路
+
+```
+POST /auth/register { username, password, email?, realName? }   @Public
+  ├─ ValidationPipe 校验 RegisterDto（密码 ≥6 位、邮箱格式）
+  └─ AuthService.register
+       ├─ requireEmailVerification()   读 REQUIRE_EMAIL_VERIFICATION
+       └─ UserService.register
+            ├─ findByUsername → 已存在 409
+            ├─ findByEmail    → 已存在 409
+            ├─ nextSnowFlakeId()  生成雪花 ID
+            ├─ status / emailVerified 按是否需要验证取 0 或 1
+            ├─ bcrypt hash(password, 10) → save
+            └─ assignRole(userId, RoleCode.USER)   默认给普通用户角色
+       └─ 需要验证且填了邮箱？
+            ├─ EmailActivationService.createToken(userId)
+            └─ EmailService.sendActivationEmail(email, username, token)
+
+GET /auth/verify-email?token=xxx   @Public
+  ├─ EmailActivationService.consumeToken(token) → 取 userId 并删除令牌
+  │    └─ 查不到 → 400 激活令牌无效或已过期
+  └─ UserService.activateEmail(userId)
+       ├─ emailVerified === 1 → “已激活，请直接登录”
+       └─ emailVerified = 1; status = 1; save
+```
+
+#### 7.5.2 账号状态机
+
+| 阶段 | `status` | `email_verified` | 能否登录 |
+|---|---|---|---|
+| 注册后（需验证） | 0 | 0 | 否，`validateCredentials` 直接 401 |
+| 激活后 | 1 | 1 | 能 |
+| 注册时没填邮箱 | 1 | 1 | 能，跳过验证 |
+
+两个字段各管一件事：`status` 是“账号是否启用”，`email_verified` 是“邮箱是否本人”。激活时一起置 1，是因为“没验证邮箱的账号本来就不该启用”，两者在注册那一刻同生共死；分开存的意义是将来能表达“邮箱已验证但被管理员停用”。
+
+#### 7.5.3 激活令牌为什么放 Redis
+
+令牌只活 5 分钟、用一次就作废，这是典型的“临时凭证”场景：
+
+```ts
+// EmailActivationService.createToken
+const token = randomBytes(32).toString('hex');   // 256 位随机，不可预测
+await this.redisService.set(this.tokenKey(token), userId, ACTIVATION_TOKEN_TTL);  // token → userId
+await this.redisService.set(this.userKey(userId), token, ACTIVATION_TOKEN_TTL);    // userId → token
+```
+
+存了**双向索引**，各有用处：
+
+| Key | 方向 | 用途 |
+|---|---|---|
+| `email:activation:token:{token}` | token → userId | 用户点链接时换出要激活的账号 |
+| `email:activation:user_id:{userId}` | userId → token | 重新发信时，先把旧令牌删掉 |
+
+为什么不用 JWT：JWT 是“自包含 + 只能等过期”，做不了“用后即焚”，而激活链接天生要求**一次性**。这是 JWT 与 Redis 的经典分工——**长期身份用 JWT，短期一次性凭证用 Redis**。
+
+`consumeToken` 的实现是“先 get 再 del”：
+
+```ts
+const userId = await this.redisService.get(this.tokenKey(token));
+if (!userId) return null;
+await this.redisService.del(this.tokenKey(token));
+await this.redisService.del(this.userKey(userId));
+return userId;
+```
+
+一次性做到了，但严格说 get + del **不是原子操作**，并发下理论上两个请求能同时读到 userId。生产环境应改用 Redis 6.2 的 `GETDEL`，或用 Lua 把两步合并。面试被问“你怎么保证令牌只能用一次”，诚实答案就是：现在是应用层保证，真正原子要靠 GETDEL。
+
+#### 7.5.4 发信失败的处理
+
+```ts
+try {
+  await this.emailService.sendActivationEmail(dto.email, dto.username, token);
+} catch (error) {
+  throw new BadRequestException('发送邮箱验证邮件失败', error);
+}
+```
+
+现状：用户已经写库、角色已分配，只是邮件没发出去，接口返回 400。
+
+这会留下一个**孤儿账号**——库里存在、邮箱被占用，用户却拿不到激活链接。生产环境通常二选一：
+
+- **事务回滚**：注册失败就当没注册。公开注册场景更干净；
+- **保留账号**：接口返回成功，前端引导“没收到？点此重发”，并加**发信限流**防止被当发信炸弹。内部系统体验更好。
+
+#### 7.5.5 三个服务的职责边界
+
+| 服务 | 依赖 | 职责 |
+|---|---|---|
+| `EmailActivationService` | `RedisService` | 只管令牌：生成、双向存储、一次性消费 |
+| `EmailService` | `MailerService` + `ConfigService` | 只管发信：拼激活链接、渲染邮件 |
+| `UserService` | 多个 Repository | 只管用户数据：查重、建号、分配角色、激活状态 |
+
+一个容易犯的错是把“激活用户”也写进 `EmailService`（我一开始就是这么写的）。后来发现 `auth.service` 调的是 `userService.activateEmail`——**改用户表的事必须回到 `UserService`**，否则同一个写操作会在两个地方各写一遍。
+
+> **面试锚点**：一次请求四层守卫（验签 → 按 `sub` 查库 → 角色 → 权限点）；权限集合 = 角色并集 ∪ 直授 ∪ 管理员兜底；注册走“先禁用、后激活”的状态机，激活令牌放 Redis 而不是 JWT。
+
 ---
 
 ## 八、JWT 双 Token 设计（与 RBAC 结合）
@@ -797,11 +918,72 @@ res.writeHead(302, {
 
 所以登出必须两件事一起做：服务端 `delete` 让钥匙作废，浏览器 `Max-Age=0` 让它别再随身携带。只做前者是“假登出”（旧 sid 被别人复制后仍可使用），只做后者是“钥匙扔了但锁还开着”。这也正是无状态 JWT 难以“立即登出”的根源——服务端没有那个可以 `delete` 的对象。
 
+### 8.8 一次性凭证 vs 长期凭证：JWT 与 Redis 的分工
+
+注册激活把两种“令牌”的分工讲清楚了：
+
+| | JWT（accessToken） | Redis 一次性令牌（激活） |
+|---|---|---|
+| 生命周期 | 15 分钟 | 5 分钟 |
+| 能否撤销 | 不能，只能等过期 | 能，`del` 一下就没了 |
+| 是否一次性 | 否，可反复用 | 是，消费即删 |
+| 校验方式 | 验签（无状态） | 查 key（有状态） |
+| 存在哪 | 前端拿着 | 服务端 Redis |
+| 适合场景 | “我是谁”的长期身份 | “这件事是你刚做的”的短期确认 |
+
+一句话：**JWT 回答“你是谁”，一次性令牌回答“这件事是不是你刚做的”**。前者不需要服务端存储，后者必须服务端说了算。
+
+同理，refreshToken 想做登出、踢人，也得落 Redis 存 `jti` 白名单——因为“能主动撤销”这件事天然需要服务端有状态。
+
+> **面试锚点**：双 token 把“身份”和“续期”分开（15 分钟 + 7 天）；payload 只放身份不放权限，权限每次查库或查缓存；长期凭证用 JWT，短期一次性凭证（激活令牌、refreshToken 白名单）用 Redis。
+
 ---
 
 ## 九、一整套流程演示
 
-### 9.1 登录
+### 9.1 注册与邮箱激活
+
+```bash
+curl -X POST http://localhost:3000/auth/register \
+  -H "Content-Type: application/json" \
+  -d '{"username":"zhangsan","password":"123456","email":"zs@example.com"}'
+```
+
+```json
+{ "userId": "1000000000000000002", "message": "注册成功", "emailVerificationRequired": true }
+```
+
+此刻数据库里是 `status = 0`、`email_verified = 0`，直接登录会被拦：
+
+```bash
+curl -i -X POST http://localhost:3000/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"username":"zhangsan","password":"123456"}'
+# → 401 用户邮箱未验证
+```
+
+点开邮件里的链接（有效期 5 分钟）：
+
+```
+http://localhost:3000/auth/verify-email?token=6f1c...（64 位十六进制）
+```
+
+```json
+{ "message": "邮箱账户激活成功，请登录" }
+```
+
+四种结果：
+
+| 情况 | 返回 |
+|---|---|
+| 令牌正常 | `邮箱账户激活成功，请登录` |
+| 令牌已用过 | `激活令牌无效或已过期`（Redis 里已被删） |
+| 超过 5 分钟 | 同上（TTL 到期自动清除） |
+| 账号本来就激活了 | `邮箱账户已激活，请直接登录` |
+
+之后 `status` 与 `email_verified` 都是 1，可以正常登录。
+
+### 9.2 登录
 
 ```bash
 curl -X POST http://localhost:3000/auth/login \
@@ -828,7 +1010,7 @@ curl -X POST http://localhost:3000/auth/login \
 
 `userInfo` 是给前端渲染菜单/按钮用的；后端鉴权只依赖 token，不依赖这个字段。
 
-### 9.2 携带 token 访问
+### 9.3 携带 token 访问
 
 ```bash
 curl http://localhost:3000/auth/me \
@@ -856,23 +1038,9 @@ curl http://localhost:3000/auth/me \
 { "statusCode": 401, "message": "未登录" }
 ```
 
-### 9.3 角色与权限守卫
+### 9.4 角色与权限守卫
 
-两个守卫对应两种粒度，接口上加个装饰器就行：
-
-```ts
-// 岗位级：满足其中任意一个角色即可
-@Get('reviewer-ids')
-@Roles(RoleCode.Admin, RoleCode.REVIEWER)
-getReviewerIds() { ... }
-
-// 权限点级：需要具体的能力
-@Delete(':id')
-@RequirePermission('system:user')
-deleteUser(@Param('id') id: string) { ... }
-```
-
-实测三种情况：
+装饰器写法见 7.3.3 / 7.3.4，这里只列实测结果：
 
 ```bash
 # ① 不带 token → 401（JwtAuthGuard 直接拦下，到不了角色校验）
@@ -897,7 +1065,7 @@ curl -i http://localhost:3000/auth/reviewer-ids \
 
 **401 和 403 不能混用**：401 是“我不知道你是谁”，403 是“我知道你是谁，但你不能干这个”。前端拦截器正是靠这个区分——401 去刷新 token，403 直接提示无权限。
 
-### 9.4 刷新
+### 9.5 刷新
 
 ```bash
 curl -X POST http://localhost:3000/auth/refresh \
@@ -907,13 +1075,13 @@ curl -X POST http://localhost:3000/auth/refresh \
 
 刷新会**重新查库**计算角色/权限/团队，所以返回的 `userInfo` 是最新的；用户被禁用时此接口直接 401。
 
-### 9.5 权限变更后的效果
+### 9.6 权限变更后的效果
 
 - 管理员在后台给“审核员”角色新增 `document:export` → 写 `kh_role_permission` 一行；
 - 该角色下所有用户在下一次刷新 token 后获得新权限；
 - 如果要求“立即生效”，把 `permVersion` 放进 token 并在 Guard 比对（多一次 Redis 读）。
 
-### 9.6 前端如何使用
+### 9.7 前端如何使用
 
 1. 登录成功后存 token（access 放内存，refresh 放安全存储）；
 2. axios 拦截器统一加 `Authorization`；
@@ -960,6 +1128,18 @@ PostgreSQL 部分唯一索引：`UNIQUE (username) WHERE deleted = false`。
 **Q12：为什么守卫忘了 `@Injectable()` 编译能过、启动才报错？**
 Nest 靠装饰器生成的 `design:paramtypes` 元数据判断构造函数要注入什么。没有 `@Injectable()` 就没有这份元数据，依赖解析发生在启动阶段，所以 TS 和编译都不报错，直到容器初始化才抛 `Nest can't resolve dependencies`。Guard、Pipe、Interceptor 都是同一规则。
 
+**Q13：注册后为什么要把 `status` 和 `email_verified` 都设成 0？**
+两个字段管两件事：`status` 表示账号是否启用，`email_verified` 表示邮箱是否本人。注册时都没验证，自然都不能给 1；激活时一起置 1，因为“没验证邮箱的账号本来就不该启用”。分开存的意义是将来能表达“邮箱已验证但被管理员停用”这种组合。
+
+**Q14：激活令牌为什么不用 JWT？**
+JWT 的特点是自包含、验签即可、无法主动撤销、只能等过期；而激活链接要求**一次性**——点过就作废，防止链接被转发后二次使用。Redis 能 `del`，天然支持“用后即焚”。所以分工是：长期身份用 JWT，短期一次性凭证用 Redis。
+
+**Q15：注册成功但邮件发失败，你怎么处理？**
+现状是抛 400，但用户已落库、角色已分配，会留下“占着邮箱却拿不到激活链接”的孤儿账号。两种改法：事务回滚（公开注册更干净），或保留账号 + 返回成功 + 提供“重新发送”入口 + 发信限流（内部系统体验更好）。选哪种取决于业务怎么定义“注册成功”。
+
+**Q16：你怎么保证激活令牌只能用一次？**
+现在靠应用层的“先 get 再 del”，能用但**不是原子**的，并发下理论上两个请求会同时读到 userId。真正可靠的做法是 Redis 6.2 的 `GETDEL`，或用 Lua 脚本把“读 + 删”合并成一次原子操作。这个追问考察的是你有没有意识到“删除”和“读取”之间存在竞态窗口。
+
 ---
 
 ## 十一、当前进度与下一步
@@ -968,32 +1148,37 @@ Nest 靠装饰器生成的 `design:paramtypes` 元数据判断构造函数要注
 
 - 8 张表建表 + 种子数据（`init.sql`）；
 - 6 个 RBAC 实体 + 2 个团队实体，统一 `bigintTransformer`；
-- `UserModule` / `TeamModule` / `AuthModule` 拆分与依赖注入；
+- `UserModule` / `TeamModule` / `AuthModule` / `RedisModule` 拆分与依赖注入；
 - 登录校验链路：状态、邮箱、bcrypt、角色编码、权限编码、可访问团队；
 - 权限计算：角色并集 ∪ 直授 ∪ 管理员兜底；
 - JWT 双 token 签发与刷新，有效期从 `.env` 读取并换算秒数；
 - 四层全局守卫：`JwtAuthGuard` → `UserLoaderGuard` → `RolesGuard` → `PermissionGuard`；
 - 四个自定义装饰器：`@Public()` / `@Roles()` / `@RequirePermission()` / `@CurrentUser()`；
 - 接口级鉴权已落地：`/auth/reviewer-ids`（角色）与 `DELETE /user/:id`（权限点）；
+- 注册 + 邮箱激活：查重、雪花 ID、默认角色、Redis 双向令牌、SMTP 发信、一次性消费；
+- 雪花 ID 生成器（`workerId` 与时间偏移可配置）；
 - cookie-session 演示：原生 Node 实现登录、鉴权、登出，用于对比有状态会话。
 
 下一步：
 
 1. **refreshToken 落 Redis**：存 `jti` 白名单，实现登出、踢人、轮换与重放检测；
 2. **`permVersion` + 权限缓存**：把 `UserLoaderGuard` 的多次查询压到 0~1 次；
-3. **登录限流**：失败次数限制 / 验证码，防在线爆破；
-4. **前端 axios 拦截器**：401 自动刷新并重放请求；
-5. **接口文档**：Swagger 标注鉴权方式；
-6. **数据权限落地**：文档查询按 `teamIds` 在 SQL 层过滤。
+3. **激活令牌改 `GETDEL`**：把“读 + 删”换成原子操作，堵住并发窗口；
+4. **发信失败的事务处理**：回滚或保留账号 + 重发入口 + 发信限流；
+5. **登录限流**：失败次数限制 / 验证码，防在线爆破；
+6. **前端 axios 拦截器**：401 自动刷新并重放请求；
+7. **接口文档**：Swagger 标注鉴权方式；
+8. **数据权限落地**：文档查询按 `teamIds` 在 SQL 层过滤。
 
 ---
 
 ## 十二、小结
 
-RBAC 不难在“表怎么建”，难在三个地方：
+RBAC 不难在“表怎么建”，难在四个地方：
 
 1. **边界**：菜单/按钮只是体验，接口校验才是安全；查询过滤必须在 SQL 层。
 2. **稳定契约**：`role_code`、`permission_code` 一经确定就不能改，展示名随便改。
 3. **例外管理**：用户直授权限是补丁，必须可控、可审计、最好带过期时间。
+4. **凭证分层**：长期身份用 JWT（无状态、验签即可），短期一次性凭证用 Redis（可撤销、用后即焚）。激活令牌、refreshToken 白名单都属于后者。
 
-把这三件事想清楚，表结构自然就出来了；再配上 DTO 校验、ORM 映射、JWT 短期凭证，才是一套能上线、也能在面试里讲明白的权限体系。
+把这四件事想清楚，表结构和守卫链自然就出来了；再配上 DTO 校验、ORM 映射、JWT 短期凭证，才是一套能上线、也能在面试里讲明白的权限体系。
