@@ -234,3 +234,12 @@ phone, email 验证 ？
 string  emaildrb2007@163.com:code  key: code
 2. dto
 3. service
+
+## Agent 相关
+### 文件模块
+### 文件上传 存储模块
+- 腾讯云对象存储 & minio
+  基于s3 协议的，亚马逊aws 云对象存储
+  S3 = Simple Storage Service
+- RustFS 用rust 开发的开源分布式对象存储，兼容s3 接口，minio的替代品
+  适合存放文件、图片这类非结构化数据

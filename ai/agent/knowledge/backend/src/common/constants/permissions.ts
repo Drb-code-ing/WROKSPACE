@@ -23,3 +23,12 @@ export const ADMIN_OPERATION_PERMISSIONS = [
   'system:statistics',
   'system:settings',
 ] as const;
+
+export const PermissionCode = {
+  documentList: 'document:list',
+  documentCreate: 'document:create',
+  documentEdit: 'document:edit',
+  documentDelete: 'document:delete',
+  documentReview: 'document:review',
+  search: 'search',
+} as const;

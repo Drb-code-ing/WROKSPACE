@@ -13,8 +13,8 @@
 | 1 | 数据层 | 二、三、四 | “八张表怎么拆、为什么用角色做模板、权限树怎么存” |
 | 2 | 代码落地 | 五、六 | “Entity / Repository / Module 各是什么，DTO 挡在哪一层” |
 | 3 | 身份 | 七 7.1、八 | “登录校验顺序、双 token 怎么分工、payload 放什么” |
-| 4 | 授权 | 七 7.2 ~ 7.4 | “权限怎么算、四层守卫链、数据权限和角色权限的区别” |
-| 5 | 新用户 | 七 7.5、八 8.8 | “注册状态机、激活令牌为什么用 Redis 而不是 JWT” |
+| 4 | 授权 | 七 7.2 ~ 7.4 | “权限怎么算、APP_GUARD 怎么装配四层守卫链、数据权限和角色权限的区别” |
+| 5 | 新用户 | 七 7.5、八 8.8 | “MailerModule 与 Redis 怎么配置、注册状态机、激活令牌为什么用 Redis 而不是 JWT” |
 
 复习方法：先看每章末尾的 **面试锚点**，能复述就跳过；卡住再回正文看细节。第十章是追问清单，留到最后自测。
 
@@ -332,7 +332,7 @@ return teams.map((t) => String(t.id));
 | Entity | 数据库表 | `UserEntity` | 带 hash |
 | VO/AuthUser | 业务内部传递 | `AuthUser` | 不带 |
 
-全局校验管道注册在 `AppModule`（`APP_PIPE`），等效于 `app.useGlobalPipes()`，但对 DI 和测试更友好：
+全局校验管道注册在 `AppModule`（`APP_PIPE`），等效于 `app.useGlobalPipes()`，但对 DI 和测试更友好。`APP_PIPE` 与 7.3 的 `APP_GUARD` 是同一套机制：都是 Nest 预定义的 provider token，`provide` 指定增强器类型，`useValue` 直接给实例、`useClass` 让 Nest 自己实例化。配置如下：
 
 ```ts
 {
@@ -443,7 +443,146 @@ providers: [
 
 为什么拆成四个而不是塞进一个类里？每层职责单一，能单独测试、单独替换。以后要加“租户隔离”“IP 白名单”，只是再插一个守卫，不用改已有逻辑。
 
-#### 7.3.1 JwtAuthGuard：只负责验签
+#### 7.3.1 先把四个 API 串起来
+
+守卫链看起来只是几个 `if`，真正让它们生效的是一套固定的协作机制。先看它在整个请求生命周期里的位置：
+
+```
+请求
+ → Middleware        最外层，拿不到认证结果
+ → Guard             认证 / 授权  ← 本章主角
+ → Interceptor (前)
+ → Pipe              DTO 校验 / 类型转换
+ → Controller 方法
+ → Interceptor (后)
+ → ExceptionFilter   统一错误响应
+```
+
+这个顺序解释了三件常被问的事：
+
+- **中间件在守卫之前**：拿不到 `request.user`，所以认证不能写在中间件里；
+- **守卫在管道之前**：没带 token 的请求返回 401，而不是 DTO 校验失败 400；
+- **管道在守卫之后**：未登录请求根本不会触发 DTO 校验，省一次无意义的解析。
+
+守卫链本身由四个 API 组成，缺一环就只剩“写了但没跑”：
+
+| API | 来源 | 职责 |
+|---|---|---|
+| `APP_GUARD` | `@nestjs/core` | DI token，把类注册成**全局守卫** |
+| `SetMetadata` | `@nestjs/common` | 把业务标记挂到**路由的元数据**上 |
+| `CanActivate` | `@nestjs/common` | 约定守卫的入口方法 `canActivate` |
+| `Reflector` | `@nestjs/core` | 在运行时**读回**元数据 |
+
+一次请求的完整数据流：
+
+```
+@Roles('ROLE_ADMIN')                        ← 写法：装饰器
+   └─ SetMetadata('roles', [...])           ← 实际执行：向路由写元数据
+        └─ 元数据挂在 handler / class 上
+                                        ↓ 请求到达
+APP_GUARD 注册的 RolesGuard                 ← Nest 自动调用，不需要 @UseGuards
+   └─ canActivate(context)                  ← 约定入口，返回 boolean
+        ├─ context.getHandler() / getClass() ← 定位当前路由
+        ├─ reflector.getAllAndOverride(...)  ← 读出 'ROLE_ADMIN'
+        └─ true 放行 / false 抛 403
+```
+
+**1）`APP_GUARD` 是 token，不是装饰器**
+
+```ts
+// auth.module.ts
+providers: [
+  { provide: APP_GUARD, useClass: JwtAuthGuard },
+]
+```
+
+`APP_GUARD` 是 Nest 预定义的 DI token。启动时 Nest 扫描所有模块的 providers，把带这个 token 的实例收集进“全局守卫列表”，之后**每个请求**都会先过它们。Controller 上不用写 `@UseGuards()`——这就是“全局”的含义，也是它和 `@UseGuards()` 的唯一区别。
+
+**2）执行顺序：全局 → 控制器 → 路由**
+
+```
+APP_GUARD 注册的全局守卫（按 providers 数组顺序）
+  → @UseGuards() 挂在 Controller 上
+    → @UseGuards() 挂在方法上
+```
+
+全局守卫之间**严格按注册顺序**执行，前一个返回 `false` 或抛异常，后面的根本不执行。这就是为什么数组顺序必须是“验签 → 查库 → 角色 → 权限”：顺序反了，后面的守卫拿不到前面挂上去的 `request.user`。
+
+**3）`SetMetadata` 写、`Reflector` 读**
+
+```ts
+// 写：装饰器本质就是一行 SetMetadata
+export const Roles = (...roles: RoleCodeValue[]) =>
+  SetMetadata(ROLES_KEY, roles);   // ROLES_KEY = 'roles'
+```
+
+`SetMetadata(key, value)` 把键值挂到**被装饰的方法或类**上，底层是 `Reflect.defineMetadata`。它不参与运行时逻辑，纯粹“留个记号”。`@Public()` 就是同一套写法：`SetMetadata(IS_PUBLIC_KEY, true)`，只不过读它的是 `JwtAuthGuard` 而不是 `RolesGuard`。
+
+```ts
+// 读：守卫里用 Reflector 取回来
+const required = this.reflector.getAllAndOverride<string[]>(ROLES_KEY, [
+  context.getHandler(),   // 方法
+  context.getClass(),     // 类
+]);
+```
+
+`getAllAndOverride` 的两个关键行为：
+
+- **从两个位置找**：先在方法上找，找到就返回；方法上没有，再看类。所以 `@Roles()` 标在 Controller 类上，对整个控制器生效；
+- **override**：两处都有值时，**方法优先**，不是合并。
+
+两处都没标时返回 `undefined`，守卫据此判断“这个接口没有角色要求，直接放行”。
+
+**4）`CanActivate` 与 `ExecutionContext`**
+
+```ts
+interface CanActivate {
+  canActivate(context: ExecutionContext): boolean | Promise<boolean> | Observable<boolean>;
+}
+```
+
+- 返回 `true` → 放行；返回 `false` → Nest 抛 `ForbiddenException`（403）；
+- 直接 `throw` → 用你抛的异常（401/403 自己控制）；
+- 支持 Promise，所以守卫里可以查库（`UserLoaderGuard` 就是 `async`）。
+
+`ExecutionContext` 是“当前请求的上下文句柄”，守卫里最常用的三个方法：
+
+| 方法 | 拿到什么 | 用途 |
+|---|---|---|
+| `getHandler()` | 当前路由处理函数的引用 | 读方法上的元数据 |
+| `getClass()` | 当前 Controller 类 | 读类上的元数据 |
+| `switchToHttp().getRequest()` | 原始 `req` 对象 | 取 header、挂 `request.user` |
+
+**5）参数装饰器：`createParamDecorator`**
+
+`@CurrentUser()` 是另一类装饰器——不写元数据，而是在**方法执行时**从 `ExecutionContext` 取值，注入到参数上：
+
+```ts
+export const CurrentUser = createParamDecorator(
+  (_data: unknown, ctx: ExecutionContext) => {
+    const request = ctx.switchToHttp().getRequest();
+    return request.user;   // 守卫链已经挂好的用户
+  },
+);
+
+// 用法
+@Get('me')
+getMe(@CurrentUser() user: AuthUser) { ... }
+```
+
+两类装饰器的区别要分清：
+
+| | 元数据装饰器（`@Roles`） | 参数装饰器（`@CurrentUser`） |
+|---|---|---|
+| 执行时机 | 路由注册时写入元数据 | 每次请求、方法调用前 |
+| 谁来读 | 守卫里的 `Reflector` | Nest 的参数解析器 |
+| 作用 | 告诉守卫“要求什么” | 把 `request.user` 取出来当参数 |
+
+所以 `@Roles()` 必须配合守卫才有意义，`@CurrentUser()` 则直接省掉手写 `@Req() req` 再取 `req.user`。
+
+> **一句话**：`SetMetadata` 贴标签，`Reflector` 撕标签，`canActivate` 是检查标签的入口，`APP_GUARD` 让这套检查对所有请求自动执行。
+
+#### 7.3.2 JwtAuthGuard：只负责验签
 
 ```ts
 canActivate(context: ExecutionContext): boolean {
@@ -484,7 +623,7 @@ canActivate(context: ExecutionContext): boolean {
 
 `getAllAndOverride` 会依次在**方法**和**类**上找标记，第一个有值的生效，所以 `@Public()` 既能标在单个接口上，也能标在整个 Controller 上。
 
-#### 7.3.2 UserLoaderGuard：把 sub 换成完整用户
+#### 7.3.3 UserLoaderGuard：把 sub 换成完整用户
 
 这是整套守卫链里**唯一查库的一层**。
 
@@ -529,9 +668,9 @@ export class UserLoaderGuard implements CanActivate {
 2. `buildAuthUser` 内部会校验 `status !== 1`，**被禁用的人即使 token 还没过期也进不来**，这是纯 JWT 做不到的；
 3. 覆盖后，`request.user` 的类型从 `AccessTokenPayload` 变成了 `AuthUser`，后面的守卫只读内存对象，不再查库。
 
-代价：每个受保护请求约 5 次查询（用户 1 + 角色 1 + 权限 2 + 团队 2）。优化见 7.3.6。
+代价：每个受保护请求约 5 次查询（用户 1 + 角色 1 + 权限 2 + 团队 2）。优化见 7.3.7。
 
-#### 7.3.3 RolesGuard：岗位级粗粒度
+#### 7.3.4 RolesGuard：岗位级粗粒度
 
 `@Roles` 把角色码写进路由元数据：
 
@@ -555,7 +694,7 @@ const ok = requiredRoles.some((role) => user.roles.includes(role));
 
 `some` 表示**满足其一即可**（`ROLE_ADMIN` 或 `ROLE_REVIEWER` 都行）。如果业务要求“必须同时具备”，要改成 `every`。这个选择直接决定装饰器的语义，写之前先想清楚，别到联调时才发现理解不一致。
 
-#### 7.3.4 PermissionGuard：权限点级细粒度
+#### 7.3.5 PermissionGuard：权限点级细粒度
 
 ```ts
 @Delete(':id')
@@ -586,7 +725,7 @@ if (!ok) throw new ForbiddenException('用户权限不足');
 - 权限点适合“单个操作”（能不能删用户）；
 - 两者可以叠加，但**不要用两种方式定义同一件事**，否则改一处忘另一处，排查成本极高。
 
-#### 7.3.5 守卫链上踩过的三个坑
+#### 7.3.6 守卫链上踩过的三个坑
 
 **坑 1：`request.user` 的类型在三个文件里不一致**
 
@@ -599,7 +738,7 @@ getRequest<{ user?: AuthUser }>()                              // { userId, role
 
 TypeScript 不会报错，因为每个文件都只相信自己写的类型。但运行时只有一个 `request.user`，在 `UserLoaderGuard` 之前它里面根本没有 `roles`。
 
-后果很隐蔽：代码能编译、能启动，一调用就发现**管理员也被 403**。这就是为什么 7.3.2 那一层不是可选项。
+后果很隐蔽：代码能编译、能启动，一调用就发现**管理员也被 403**。这就是为什么 7.3.3 那一层不是可选项。
 
 **坑 2：守卫忘了 `@Injectable()`**
 
@@ -618,13 +757,11 @@ Please make sure that the argument Reflector at index [0] is available
 
 原因：Nest 靠装饰器生成的 `design:paramtypes` 元数据才知道构造函数要注入什么。没有 `@Injectable()` 就没有这份元数据。**Guard、Pipe、Interceptor 全都是这个规则。**
 
-另外，`@Injectable()` 写两遍不会报错，但没有任何意义，纯属冗余。
-
 **坑 3：`@Public()` 要在每个守卫里判断**
 
 `@Public()` 只是一个元数据标记，**不会自动生效**。每个守卫都得自己读一次 `IS_PUBLIC_KEY`，否则新加的守卫会把登录接口拦下来。这也是为什么四个守卫里前三层都有一段相同的 `isPublic` 判断——重复是必要的，因为它保护的是不同的执行阶段。
 
-#### 7.3.6 每请求查库的代价与优化
+#### 7.3.7 每请求查库的代价与优化
 
 `UserLoaderGuard` 让每个受保护请求多出约 5 次查询。学习和小流量阶段完全够用，QPS 上来后按这个顺序优化：
 
@@ -653,7 +790,73 @@ where: {
 
 登录解决“老用户怎么进来”，注册解决“新用户怎么进来”。它比登录多两件事：**账号初始状态**和**邮箱归属确认**。
 
-#### 7.5.1 完整链路
+#### 7.5.1 前置：两条全局基础设施
+
+注册链路能跑起来，前提是两个全局依赖已经在 `AppModule` 装好。它们都只注册一次，业务模块直接注入。
+
+**① 邮件：`MailerModule.forRootAsync`**
+
+```ts
+// app.module.ts
+MailerModule.forRootAsync({
+  inject: [ConfigService],
+  useFactory: (config: ConfigService) => ({
+    transport: {
+      host: config.get<string>('MAIL_HOST'),
+      port: Number(config.get<string>('MAIL_PORT')),
+      secure: config.get<string>('MAIL_SECURE') === 'true',
+      auth: {
+        user: config.get<string>('MAIL_USER'),
+        pass: config.get<string>('MAIL_PASS'),
+      },
+    },
+    defaults: { from: config.get<string>('MAIL_FROM') },
+  }),
+}),
+```
+
+这个模块底层是 **nodemailer**，`transport` 的字段和 `nodemailer.createTransport()` 完全一致，配置项忘了可以直接查 nodemailer 文档。
+
+三个容易忘的点：
+
+- **`forRootAsync` + `inject: [ConfigService]`**：配置在容器启动后解析，适合从 `.env` 读；`ConfigModule.forRoot({ isGlobal: true })` 必须排在它前面，否则注入不到；
+- **`secure` 必须和端口配套**：465 是 SSL 直连（`secure: true`），587 是 STARTTLS（`secure: false`）；
+- **它是全局模块**：`@nestjs-modules/mailer` 内部的 `MailerCoreModule` 标了 `@Global()`，所以 `EmailService` 在 `AuthModule` 里直接注入 `MailerService` 就行，不用 import `MailerModule`。
+
+**② Redis：`RedisModule` 包一层 ioredis**
+
+```ts
+// redis.module.ts
+@Global()
+@Module({ providers: [RedisService], exports: [RedisService] })
+export class RedisModule {}
+```
+
+`RedisService` 做了三件事：
+
+```ts
+this.client = new Redis({
+  host: config.get('REDIS_HOST', 'localhost'),
+  port: config.get('REDIS_PORT', 6379),
+  password: password || undefined,   // 空串 → undefined，否则 ioredis 会当成“有密码”去认证
+  db: config.get('REDIS_DB', 0),
+});
+
+async set(key: string, value: string, ttl?: number) {
+  if (ttl) {
+    await this.client.set(key, value, 'EX', ttl);  // EX 的单位是秒
+    return;
+  }
+  await this.client.set(key, value);
+}
+```
+
+两个坑：
+
+- **端口**：docker-compose 把容器内 `6379` 映射到宿主机 `6380`，本机跑 Nest 必须写 `REDIS_PORT=6380`；
+- **`EX` 的单位是秒**：`set(key, value, 300)` 就是 5 分钟，别按毫秒算。
+
+#### 7.5.2 完整链路
 
 ```
 POST /auth/register { username, password, email?, realName? }   @Public
@@ -679,7 +882,7 @@ GET /auth/verify-email?token=xxx   @Public
        └─ emailVerified = 1; status = 1; save
 ```
 
-#### 7.5.2 账号状态机
+#### 7.5.3 账号状态机
 
 | 阶段 | `status` | `email_verified` | 能否登录 |
 |---|---|---|---|
@@ -689,7 +892,7 @@ GET /auth/verify-email?token=xxx   @Public
 
 两个字段各管一件事：`status` 是“账号是否启用”，`email_verified` 是“邮箱是否本人”。激活时一起置 1，是因为“没验证邮箱的账号本来就不该启用”，两者在注册那一刻同生共死；分开存的意义是将来能表达“邮箱已验证但被管理员停用”。
 
-#### 7.5.3 激活令牌为什么放 Redis
+#### 7.5.4 激活令牌为什么放 Redis
 
 令牌只活 5 分钟、用一次就作废，这是典型的“临时凭证”场景：
 
@@ -707,6 +910,8 @@ await this.redisService.set(this.userKey(userId), token, ACTIVATION_TOKEN_TTL); 
 | `email:activation:token:{token}` | token → userId | 用户点链接时换出要激活的账号 |
 | `email:activation:user_id:{userId}` | userId → token | 重新发信时，先把旧令牌删掉 |
 
+两个 key 是**同一份数据的两个方向**：创建时写两次，消费时读一次、删两次。TTL 相同，一起过期。
+
 为什么不用 JWT：JWT 是“自包含 + 只能等过期”，做不了“用后即焚”，而激活链接天生要求**一次性**。这是 JWT 与 Redis 的经典分工——**长期身份用 JWT，短期一次性凭证用 Redis**。
 
 `consumeToken` 的实现是“先 get 再 del”：
@@ -721,7 +926,7 @@ return userId;
 
 一次性做到了，但严格说 get + del **不是原子操作**，并发下理论上两个请求能同时读到 userId。生产环境应改用 Redis 6.2 的 `GETDEL`，或用 Lua 把两步合并。面试被问“你怎么保证令牌只能用一次”，诚实答案就是：现在是应用层保证，真正原子要靠 GETDEL。
 
-#### 7.5.4 发信失败的处理
+#### 7.5.5 发信失败的处理
 
 ```ts
 try {
@@ -738,7 +943,7 @@ try {
 - **事务回滚**：注册失败就当没注册。公开注册场景更干净；
 - **保留账号**：接口返回成功，前端引导“没收到？点此重发”，并加**发信限流**防止被当发信炸弹。内部系统体验更好。
 
-#### 7.5.5 三个服务的职责边界
+#### 7.5.6 三个服务的职责边界
 
 | 服务 | 依赖 | 职责 |
 |---|---|---|
@@ -746,7 +951,7 @@ try {
 | `EmailService` | `MailerService` + `ConfigService` | 只管发信：拼激活链接、渲染邮件 |
 | `UserService` | 多个 Repository | 只管用户数据：查重、建号、分配角色、激活状态 |
 
-一个容易犯的错是把“激活用户”也写进 `EmailService`（我一开始就是这么写的）。后来发现 `auth.service` 调的是 `userService.activateEmail`——**改用户表的事必须回到 `UserService`**，否则同一个写操作会在两个地方各写一遍。
+一个容易犯的错是把“激活用户”也写进 `EmailService`。但 `auth.service` 调的是 `userService.activateEmail`——**改用户表的事必须回到 `UserService`**，否则同一个写操作会在两个地方各写一遍。
 
 > **面试锚点**：一次请求四层守卫（验签 → 按 `sub` 查库 → 角色 → 权限点）；权限集合 = 角色并集 ∪ 直授 ∪ 管理员兜底；注册走“先禁用、后激活”的状态机，激活令牌放 Redis 而不是 JWT。
 
@@ -1040,7 +1245,7 @@ curl http://localhost:3000/auth/me \
 
 ### 9.4 角色与权限守卫
 
-装饰器写法见 7.3.3 / 7.3.4，这里只列实测结果：
+装饰器写法见 7.3.4 / 7.3.5，这里只列实测结果：
 
 ```bash
 # ① 不带 token → 401（JwtAuthGuard 直接拦下，到不了角色校验）
