@@ -16,6 +16,7 @@ import { RolePermissionEntity } from './user/entities/role-permission.entity';
 import { UserPermissionEntity } from './user/entities/user-permission.entity';
 import { TeamEntity } from './team/entities/team.entity';
 import { TeamMemberEntity } from './team/entities/team-member.entity';
+import { DocumentEntity } from './document/entities/document.entity';
 import { RedisModule } from './redis/redis.module';
 // 邮件服务模块 nodemailer
 import { MailerModule } from '@nestjs-modules/mailer';
@@ -45,6 +46,7 @@ import { DocumentModule } from './document/document.module';
           UserPermissionEntity,
           TeamEntity,
           TeamMemberEntity,
+          DocumentEntity,
         ],
         // 是否自动同步数据库表结构
         synchronize: false,
