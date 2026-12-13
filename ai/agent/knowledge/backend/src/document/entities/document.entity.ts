@@ -66,7 +66,7 @@ export class DocumentEntity {
   @Column({ name: 'comment_count', type: 'int', default: 0 })
   commentCount?: number;
 
-  @Column({ name: 'favorite_count', type: 'int', default: 0 })
+  @Column({ name: 'favourite_count', type: 'int', default: 0 })
   favoriteCount?: number;
 
   @Column({ name: 'word_count', type: 'int', default: 0 })
@@ -85,7 +85,7 @@ export class DocumentEntity {
   updatedAt: Date;
   // 创建人
   @Column({
-    name: 'created_by',
+    name: 'create_by',
     type: 'bigint',
     nullable: true,
     transformer: bigintTransformer,
@@ -93,7 +93,7 @@ export class DocumentEntity {
   createdBy?: string | null;
   // 更新人
   @Column({
-    name: 'updated_by',
+    name: 'update_by',
     type: 'bigint',
     nullable: true,
     transformer: bigintTransformer,

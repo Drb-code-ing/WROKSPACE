@@ -278,3 +278,10 @@ string  emaildrb2007@163.com:code  key: code
 
 ## mongodb 
 NOSQL 数据库，适合存储非结构化数据，文档、图片、视频等
+mongoose 数据库驱动，以ODM 方式（类似ORM）高效操作数据库
+typeorm 不管他，mongoose 来处理
+
+mysql   mongodb
+table   collection
+row     document
+column  field

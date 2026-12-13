@@ -1,14 +1,17 @@
 import { Module, ValidationPipe } from '@nestjs/common';
+import { ConfigModule, ConfigService } from '@nestjs/config';
 // 全局 DTO 校验：通过 APP_PIPE 注册，等效于 app.useGlobalPipes()
 import { APP_PIPE } from '@nestjs/core';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
+import { UserModule } from './user/user.module';
 import { AuthModule } from './auth/auth.module';
 import { TeamModule } from './team/team.module';
+import { DocumentModule } from './document/document.module';
+import { RedisModule } from './redis/redis.module';
+// 引入 TypeOrm 模块
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { ConfigModule, ConfigService } from '@nestjs/config';
 import { UserEntity } from './user/entities/user.entity';
-import { UserModule } from './user/user.module';
 import { UserRoleEntity } from './user/entities/user-role.entity';
 import { RoleEntity } from './user/entities/role.entity';
 import { PermissionEntity } from './user/entities/permission.entity';
@@ -17,16 +20,18 @@ import { UserPermissionEntity } from './user/entities/user-permission.entity';
 import { TeamEntity } from './team/entities/team.entity';
 import { TeamMemberEntity } from './team/entities/team-member.entity';
 import { DocumentEntity } from './document/entities/document.entity';
-import { RedisModule } from './redis/redis.module';
+import { DocumentReviewEntity } from './document/entities/document-review.entity';
 // 邮件服务模块 nodemailer
 import { MailerModule } from '@nestjs-modules/mailer';
 // RustFS 文件对象存储模块
 import { StorageModule } from './storage/storage.module';
-import { DocumentModule } from './document/document.module';
+// 引入 Mongoose 模块 ODM
+import { MongooseModule } from '@nestjs/mongoose';
 
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true }), // 全局配置模块
+    // 引入 TypeOrm 模块
     TypeOrmModule.forRootAsync({
       inject: [ConfigService], // 从配置服务中获取数据库配置
       useFactory: (config: ConfigService) => ({
@@ -47,6 +52,7 @@ import { DocumentModule } from './document/document.module';
           TeamEntity,
           TeamMemberEntity,
           DocumentEntity,
+          DocumentReviewEntity,
         ],
         // 是否自动同步数据库表结构
         synchronize: false,
@@ -54,6 +60,17 @@ import { DocumentModule } from './document/document.module';
         logging: true,
       }),
     }),
+    // 引入 Mongoose 模块 ODM
+    MongooseModule.forRootAsync({
+      inject: [ConfigService],
+      useFactory: (config: ConfigService) => ({
+        uri: config.get<string>(
+          'MONGODB_URI',
+          'mongodb://mongo_user:mongo_pass123@localhost:27017/knowledge_hub?authSource=admin',
+        ),
+      }),
+    }),
+    // 引入 Redis 模型模块
     RedisModule, // 引入 Redis 模型模块
     StorageModule, // 引入 RustFS 文件对象存储模块
     // 全局配置邮件服务模块

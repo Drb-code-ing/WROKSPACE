@@ -18,3 +18,10 @@ export function decodeUploadFilename(filename?: string | null): string {
     return filename;
   }
 }
+
+// 获取文件扩展名 如 abd.md -> md
+export function getExtension(filename?: string | null): string {
+  if (!filename || !filename.includes('.')) return '';
+
+  return filename?.slice(filename.lastIndexOf('.') + 1).toLocaleLowerCase();
+}

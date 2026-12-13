@@ -22,10 +22,10 @@ import {
 } from '@aws-sdk/client-s3';
 
 @Injectable()
-export class RestfsService implements OnModuleInit {
+export class RustfsService implements OnModuleInit {
   constructor(private readonly config: ConfigService) {}
   // 日志记录器
-  private readonly logger = new Logger(RestfsService.name);
+  private readonly logger = new Logger(RustfsService.name);
   private enabled = false;
   private bucket = '';
   private publicBaseUrl = '';

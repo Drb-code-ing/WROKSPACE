@@ -1,10 +1,10 @@
 // 向外全局提供文件存储服务
 import { Module, Global } from '@nestjs/common';
-import { RestfsService } from './restfs.service';
+import { RustfsService } from './rustfs.service';
 
 @Global()
 @Module({
-  providers: [RestfsService],
-  exports: [RestfsService],
+  providers: [RustfsService],
+  exports: [RustfsService],
 })
 export class StorageModule {}
