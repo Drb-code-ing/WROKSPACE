@@ -10,5 +10,5 @@ import (
 type Registry interface {
 	GetAvailableTools() []schema.ToolDefinition
 	// 实际执行模型请求的工具，并返回结果
-	Execute(ctx context.Context, toolCall schema.ToolCalls) (*schema.ToolResult, error)
+	Execute(ctx context.Context, toolCall schema.ToolCall) (*schema.ToolResult, error)
 }

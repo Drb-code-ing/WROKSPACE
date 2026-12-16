@@ -17,13 +17,13 @@ const (
 
 // 单条消息结构体
 type Message struct {
-	Role       Role        `json:"role"`
-	Content    string      `json:"content"`
-	ToolCalls  []ToolCalls `json:"tool_calls"`
-	ToolCallID string      `json:"tool_call_id"`
+	Role       Role       `json:"role"`
+	Content    string     `json:"content"`
+	ToolCalls  []ToolCall `json:"tool_calls"`
+	ToolCallID string     `json:"tool_call_id"`
 }
 
-type ToolCalls struct {
+type ToolCall struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 	// 存放json 参数，RawMessage 类型，方便后续延迟解析

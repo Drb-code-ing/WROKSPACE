@@ -140,3 +140,10 @@ llm 面对的一个**开放的、动态的、需要不断探索的环境**
      依赖后续 Context Compaction 内存压缩 和 System Reminders(系统级防死循环干预)
    - 上下文Context 是唯一记忆载体
      记录每一次的思考、动作和观察结果
+
+结构 ReAct 模型
+思考(Reasoning) -> 动作(Acting) -> 观察(Observation)
+无限循环 纯文本，任务结束
+
+定义了统一血液 schema
+确定了物理边界 WorkDir

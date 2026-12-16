@@ -32,7 +32,7 @@ func (e *AgentEngine) Run(ctx context.Context, userPrompt string) error {
 	contextHistory := []schema.Message{
 		{
 			Role:    schema.RoleSystem,
-			Content: "You are go-tiny-claw, an expert coding assistant. You have full access to the tools available.",
+			Content: "You are go-tiny-claw, an expert coding assistant. You have full access in the workspace.",
 		},
 		{
 			Role:    schema.RoleUser,
@@ -52,6 +52,8 @@ func (e *AgentEngine) Run(ctx context.Context, userPrompt string) error {
 			return fmt.Errorf("模型生成响应失败: %w", err)
 		}
 
+		contextHistory = append(contextHistory, *responseMsg)
+
 		if responseMsg.Content != "" {
 			fmt.Printf("模型返回：%s\n", responseMsg.Content)
 		}
@@ -60,5 +62,24 @@ func (e *AgentEngine) Run(ctx context.Context, userPrompt string) error {
 			log.Println("[Engine] 任务完成，退出循环")
 			break
 		}
+
+		log.Printf("[Engine] 模型请求调用 %d 个工具...\n", len(responseMsg.ToolCalls))
+		for _, toolCall := range responseMsg.ToolCalls {
+			result, err := e.registry.Execute(ctx, toolCall)
+			if err != nil {
+				log.Printf("[Engine] 工具调用失败: %s\n", err)
+			} else {
+				log.Printf("[Engine] 工具调用成功(返回 %d 字节)", len(result.Output))
+			}
+			// 工具调用结果作为用户输入，添加到上下文历史
+			observationMsg := &schema.Message{
+				Role:       schema.RoleUser,
+				Content:    result.Output,
+				ToolCallID: toolCall.ID,
+			}
+			contextHistory = append(contextHistory, *observationMsg)
+		}
 	}
+
+	return nil
 }
