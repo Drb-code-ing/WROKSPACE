@@ -49,9 +49,16 @@ export class FileParserService {
       : parsePlainText(file.buffer);
 
     const end = Date.now();
-    this.logger.log(`解析耗时：${end - start}ms`);
+    this.logger.log(
+      `文件解析完成，解析耗时：${end - start}ms，name：${file.originalname}， format：${file.extension}，chars=${result.length}`,
+    );
+    console.log(result, '----------zipUrl----------');
 
-    return '解析完成';
+    if (!result?.trim()) {
+      throw new BadRequestException('解析结果为空, 请确认文件包含可提取的内容');
+    }
+
+    return result;
   }
 
   isSupported(extension: string): boolean {

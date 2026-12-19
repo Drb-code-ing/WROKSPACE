@@ -285,3 +285,18 @@ mysql   mongodb
 table   collection
 row     document
 column  field
+
+## 文档解析
+- rag 之前，交由mineru 解析文档
+- 解析流程三步
+  1. 申请上传地址和batchId
+  /api/v4/file-urls/batch
+  2. 上传文件到mineru 服务器上传地址
+  3. 轮询解析状态
+  /api/v4/extract-results/batch/:batchId
+- 得到zipUrl
+  待解压缩的zip 文件夹
+  full.md
+  images/*
+- images/* 所有图片上传到 RustFS
+- 改写full.md 中图片路径，为RustFS 中的url（绝对路径）

@@ -25,3 +25,10 @@ export function getExtension(filename?: string | null): string {
 
   return filename?.slice(filename.lastIndexOf('.') + 1).toLocaleLowerCase();
 }
+
+/** 去掉扩展名作为文档标题；空文件名时返回「未命名文档」 */
+export function titleFromFilename(filename?: string | null): string {
+  if (!filename) return '未命名文档';
+  const idx = filename.lastIndexOf('.');
+  return idx > 0 ? filename.slice(0, idx) : filename;
+}

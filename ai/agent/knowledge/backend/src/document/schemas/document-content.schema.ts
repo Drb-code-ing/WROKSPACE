@@ -33,6 +33,9 @@ export class DocumentContent {
   @Prop({ type: String, required: true, default: '' })
   content: string;
 
+  @Prop({ type: Number, default: 0 })
+  contentLength: number;
+
   @Prop({ type: String, default: '' })
   contentSummary: string;
 

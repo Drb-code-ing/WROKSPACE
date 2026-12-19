@@ -14,6 +14,14 @@ export class UploadParseDto {
   @IsString()
   remark?: string;
 
+  @IsString()
+  @IsOptional()
+  categoryId?: string;
+
+  @IsString()
+  @IsOptional()
+  teamId?: string;
+
   @IsOptional()
   @Transform(({ value }) => {
     if (value === 'true' || value === true || value === '1') return true;

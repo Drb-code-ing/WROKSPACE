@@ -7,7 +7,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { extname } from 'path';
+import { extname, format } from 'path';
 import {
   // 创建桶
   CreateBucketCommand,
@@ -20,6 +20,35 @@ import {
   // S3Client 实例 基于S3 的连接对象
   S3Client,
 } from '@aws-sdk/client-s3';
+import { randomUUID } from 'crypto';
+
+export interface UploadBytesOptions {
+  fileName: string;
+  contentType: string;
+  // 指定bucket 区域
+  prefix?: string;
+}
+
+// 清洗、规范化
+function sanitizeBaseName(fileName: string): string {
+  // 移除文件扩展名
+  // 兜底值 file
+  const base = fileName.replace(/.[^.]+$/, '') || 'file';
+  // 移除特殊字符，保留字母数字下划线中划线点
+  // ^ 取反
+  // \w：字母、数字、下划线
+  // \u4e00-\u9fff：中文字符范围
+  return base.replace(/[^\w\u4e00-\u9fff.-]+/g, '_').slice(0, 64); // 截取前64个字符
+}
+
+// 格式化日期路径
+function formatDatePath(): string {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}/${m}/${day}`;
+}
 
 @Injectable()
 export class RustfsService implements OnModuleInit {
@@ -117,5 +146,45 @@ export class RustfsService implements OnModuleInit {
       const message = err instanceof Error ? err.message : err;
       throw new ServiceUnavailableException(message);
     }
+  }
+
+  isEnabled(): boolean {
+    return this.enabled && this.client !== null;
+  }
+
+  // 上传文件到 RustFS
+  async uploadBytes(
+    bytes: Buffer | Uint8Array,
+    options: UploadBytesOptions,
+  ): Promise<string> {
+    if (!this.isEnabled() || !this.client) {
+      throw new ServiceUnavailableException(
+        'RustFS 客户端未启用，无法上传文件',
+      );
+    }
+
+    await this.ensureBucket(); // 确保bucket存在
+    // 匹配字符串开头或结尾连续的斜杠，用来去掉首尾斜杆 比如 /documents/ -> documents
+    const prefix = (options.prefix || 'documents').replace(/^\/+|\/+$/g, '');
+    const ext = extname(options.fileName);
+    const safeBase = sanitizeBaseName(options.fileName);
+    const key = `${prefix}/${formatDatePath()}/${safeBase}-${randomUUID()}-${ext}`;
+    console.log(key, '-----key-----');
+    const body = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+    // 上传文件到 RustFS bucket
+    await this.client.send(
+      new PutObjectCommand({
+        Bucket: this.bucket,
+        Key: key,
+        Body: body,
+        ContentType: options.contentType,
+        ContentLength: body.length,
+      }),
+    );
+    const url = `${this.publicBaseUrl}/${this.bucket}/${key}`;
+    this.logger.log(
+      `RustFS 文件上传成功：key=${key}, size=${body.length}, url=${url}`,
+    );
+    return url;
   }
 }
