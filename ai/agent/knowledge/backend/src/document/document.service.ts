@@ -1,4 +1,10 @@
-import { Injectable, Logger, BadRequestException } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  BadRequestException,
+  NotFoundException,
+  ForbiddenException,
+} from '@nestjs/common';
 import { UploadParseDto } from './dto/upload-parse.dto';
 import { AuthUser } from '../auth/auth-user.interface';
 import { FileParserService } from './parser/file-parser.service';
@@ -22,6 +28,10 @@ import { RustfsService } from '../storage/rustfs.service';
 import { DocumentStatus } from './document-status';
 import { CreateDocumentDto } from './dto/create-document.dto';
 import { nextSnowFlakeId } from '../common/snowflake-id';
+// 文档审核服务
+import { DocumentReviewService } from './document-review-services';
+import { canWriteDocument } from './document-access';
+import { canPublishFrom } from './document-status';
 
 @Injectable()
 export class DocumentService {
@@ -34,6 +44,7 @@ export class DocumentService {
     @InjectModel(DocumentContent.name)
     private readonly documentContentModel: Model<DocumentContentDocument>,
     private readonly rustfs: RustfsService,
+    private readonly reviewService: DocumentReviewService,
   ) {}
 
   private readonly logger = new Logger(DocumentService.name);
@@ -199,5 +210,45 @@ export class DocumentService {
     return trimmed.length <= maxLen
       ? trimmed
       : `${trimmed.slice(0, maxLen)}...`;
+  }
+
+  // 发布 document  status  Draft -> PendingReview
+  async publish(id: string, actor: AuthUser) {
+    this.logger.log(`发布文档: documentId=${id}`);
+    const doc = await this.documentRepository.findOne({ where: { id } });
+    if (!doc) {
+      // 404
+      throw new NotFoundException(`文档不存在: documentId=${id}`);
+    }
+
+    // 确认权限  只有作者和管理员才能发布
+    this.assertWritable(doc, actor);
+
+    // 确认当前文档状态是否可以发布
+    if (!canPublishFrom(doc.status)) {
+      throw new BadRequestException(`文档状态${doc.status}不能发布`);
+    }
+
+    // 还在审核中，不允许再一次发布
+    if (doc.status === DocumentStatus.PendingReview) {
+      throw new BadRequestException('文档已在审核中，请等待审核结果');
+    }
+
+    // 系统需要审核 .env  草稿走审核队列  document_review 插入一条记录
+    // 或 直接status publish 进入 消息队列流程
+    if (this.reviewService.isRequiredApproval()) {
+      if (
+        doc.status === DocumentStatus.Draft ||
+        doc.status === DocumentStatus.Published // 已发布文档也可以打回重新审核
+      ) {
+        const saved = await this.reviewService.submitReview(id, actor);
+      }
+    }
+  }
+
+  private assertWritable(doc: DocumentEntity, actor: AuthUser) {
+    if (!canWriteDocument(doc, actor)) {
+      throw new ForbiddenException('没有权限发布文档');
+    }
   }
 }

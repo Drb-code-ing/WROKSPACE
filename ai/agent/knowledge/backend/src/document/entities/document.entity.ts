@@ -55,7 +55,7 @@ export class DocumentEntity {
   tags?: string | null;
 
   @Column({ type: 'smallint', default: DocumentStatus.Draft })
-  status?: DocumentStatus;
+  status: DocumentStatus;
   // 备注
   @Column({ type: 'varchar', nullable: true })
   remark?: string | null;

@@ -11,3 +11,18 @@ export enum DocumentStatus {
   Archived = 2,
   PendingReview = 3,
 }
+
+// 文档状态是否可以发布
+export function canPublishFrom(status: DocumentStatus): boolean {
+  return (
+    status === DocumentStatus.Draft ||
+    status === DocumentStatus.Published ||
+    status === DocumentStatus.PendingReview ||
+    status === DocumentStatus.Archived
+  );
+}
+
+// 文档状态是否可以提交审核  草稿或已发布
+export function canSubmitReview(status: DocumentStatus): boolean {
+  return status === DocumentStatus.Draft || status === DocumentStatus.Published;
+}

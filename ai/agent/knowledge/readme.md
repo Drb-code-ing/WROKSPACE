@@ -300,3 +300,24 @@ column  field
   images/*
 - images/* 所有图片上传到 RustFS
 - 改写full.md 中图片路径，为RustFS 中的url（绝对路径）
+
+## RabbitMQ 消息队列
+异步处理的标配方案
+
+RAG 流程中，pdf\doc\ppt 等各类文档上传后会解析为markdown 格式。
+消息生产者 -> 往MQ 发一条消息
+分片 -> mulvus
+es 全文检索
+neo4j 图数据库
+没有必要同步做，异步来做，消息队列 MQ 消费者
+Connection 客户端与RabbitMQ 访问之间的TCP 物理连接
+Connection 内部划分多条逻辑通道，就是Channel
+
+生产者和消费者都是绑定到具体的channel 来收发消息
+
+Queue 队列，是真正存放消息的容器，消息最终存在队列中等待消费者处理。
+整套承载消息接收、路由、转发的RabbitMQ 服务实例，统称为Broker。
+
+Exchange 交换机。把消息放到不同的队列里用的。
+
+Queue 放的就是消息

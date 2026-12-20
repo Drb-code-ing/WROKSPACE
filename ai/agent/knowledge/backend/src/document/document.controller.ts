@@ -1,6 +1,8 @@
 import {
   Controller,
   Post,
+  Put,
+  Param,
   UseInterceptors, // 请求拦截器
   UploadedFile, // 上传的文件
   Body, // 请求体
@@ -13,6 +15,8 @@ import { PermissionCode } from '../common/constants/permissions';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import type { AuthUser } from '../auth/auth-user.interface';
 import { UploadParseDto } from './dto/upload-parse.dto';
+import { Roles } from '../auth/decorators/roles.decorator';
+import { RoleCode } from '../common/constants/roles';
 
 @Controller('document')
 export class DocumentController {
@@ -38,4 +42,17 @@ export class DocumentController {
     }
     return this.documentService.uploadAndParse(file, meta, user);
   }
+
+  // 点击发布 -> 待审核
+  @RequirePermission(PermissionCode.documentEdit)
+  @Put(':id/publish')
+  publish(@Param('id') id: string, @CurrentUser() user: AuthUser) {
+    return this.documentService.publish(id, user);
+  }
+
+  // 审核
+  @Roles(RoleCode.REVIEWER, RoleCode.Admin)
+  @RequirePermission(PermissionCode.documentReview)
+  @Post('review/tasks/:taskId/approve')
+  approveReview() {}
 }

@@ -12,6 +12,8 @@ import {
   DocumentContent,
   DocumentContentSchema,
 } from './schemas/document-content.schema';
+// 文档审核服务
+import { DocumentReviewService } from './document-review-services';
 
 @Module({
   imports: [
@@ -24,6 +26,11 @@ import {
     ]),
   ],
   controllers: [DocumentController],
-  providers: [DocumentService, FileParserService, MineruParser],
+  providers: [
+    DocumentService,
+    FileParserService,
+    MineruParser,
+    DocumentReviewService,
+  ],
 })
 export class DocumentModule {}
