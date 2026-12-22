@@ -17,10 +17,15 @@ import type { AuthUser } from '../auth/auth-user.interface';
 import { UploadParseDto } from './dto/upload-parse.dto';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { RoleCode } from '../common/constants/roles';
+import { ReviewDecisionDto } from './dto/review-decision.dto';
+import { DocumentReviewService } from './document-review-services';
 
 @Controller('document')
 export class DocumentController {
-  constructor(private readonly documentService: DocumentService) {}
+  constructor(
+    private readonly documentService: DocumentService,
+    private readonly reviewService: DocumentReviewService,
+  ) {}
 
   @RequirePermission(PermissionCode.documentCreate)
   // 请求拦截，文件的类型和大小上限做校验
@@ -50,9 +55,20 @@ export class DocumentController {
     return this.documentService.publish(id, user);
   }
 
-  // 审核
+  // 审核 通过后 发布出去，并触发rag index, es index, kg builder
   @Roles(RoleCode.REVIEWER, RoleCode.Admin)
   @RequirePermission(PermissionCode.documentReview)
   @Post('review/tasks/:taskId/approve')
-  approveReview() {}
+  approveReview(
+    @Param('taskId') taskId: string,
+    @Body() dto: ReviewDecisionDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.reviewService.approveReview(
+      taskId,
+      user.userId,
+      user.realName ?? user.username,
+      dto.reviewComment,
+    );
+  }
 }

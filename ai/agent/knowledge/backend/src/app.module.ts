@@ -27,6 +27,8 @@ import { MailerModule } from '@nestjs-modules/mailer';
 import { StorageModule } from './storage/storage.module';
 // 引入 Mongoose 模块 ODM
 import { MongooseModule } from '@nestjs/mongoose';
+// 引入 RabbitMQ 模块
+import { MqModule } from './mq/mq.module';
 
 @Module({
   imports: [
@@ -73,6 +75,7 @@ import { MongooseModule } from '@nestjs/mongoose';
     // 引入 Redis 模型模块
     RedisModule, // 引入 Redis 模型模块
     StorageModule, // 引入 RustFS 文件对象存储模块
+    MqModule, // 引入 RabbitMQ 模型模块
     // 全局配置邮件服务模块
     MailerModule.forRootAsync({
       inject: [ConfigService],
