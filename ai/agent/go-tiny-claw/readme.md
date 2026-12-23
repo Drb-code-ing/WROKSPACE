@@ -147,3 +147,14 @@ llm 面对的一个**开放的、动态的、需要不断探索的环境**
 
 定义了统一血液 schema
 确定了物理边界 WorkDir
+
+## 大脑接入：抽象Provider 接口，适配Claude 与 OpenAI 兼容大模型
+- loop  agent loop  要和具体的llm 模型解耦，可以替换为其他大模型
+- openai sdk
+  deepseek url
+- claude sdk
+  工具调用，消息返回等有一些差异
+  toolCall
+
+  翻译官 schema/message|toolCall 翻译成 openai/claude 要求的格式消息
+  再把openai/claude 返回的消息翻译成 schema/message|toolCall 格式

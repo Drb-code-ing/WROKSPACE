@@ -6,6 +6,7 @@ import (
 	"os"
 
 	"github.com/DRB-code-ing/go-tiny-claw-1/internal/engine"
+	"github.com/DRB-code-ing/go-tiny-claw-1/internal/provider"
 	"github.com/DRB-code-ing/go-tiny-claw-1/internal/schema"
 )
 
@@ -59,10 +60,11 @@ func main() {
 	fmt.Println("欢迎来到go-tiny-claw 引擎启动序列")
 	workDir, _ := os.Getwd() // 获取当前工作目录
 	// & 取地址符，将结构体实例的地址赋值给指针变量p
-	p := &mockProvider{}
+	// p := &mockProvider{}
+	llmProvider := provider.NewDeepSeekOpenAIProvider("deepseek-v4.1-flash")
 	r := &mockRegistry{}
 
-	eng := engine.NewAgentEngine(p, r, workDir)
+	eng := engine.NewAgentEngine(llmProvider, r, workDir)
 	// 刚开始，空白的上下文 context.Background()
 	err := eng.Run(context.Background(), "帮我检查当前目录下有什么文件")
 	if err != nil {
