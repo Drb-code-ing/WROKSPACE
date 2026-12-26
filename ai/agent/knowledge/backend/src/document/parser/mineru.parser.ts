@@ -38,8 +38,8 @@ interface MineruEnvelope<T> {
 // 解析批次中的文件状态
 interface ExtractItem {
   file_name?: string;
-  // running | success | failed | unknown
-  status?: string;
+  // waiting | running | done | failed
+  state?: string;
   // 解析完成后的压缩包下载地址
   full_zip_url?: string;
   err_msg?: string;
@@ -50,7 +50,7 @@ interface ExtractItem {
 }
 
 interface BatchResult {
-  extract_results?: ExtractItem[];
+  extract_result?: ExtractItem[];
 }
 
 // 书生浦语开源的文档解析工具，PDF/图片等转Markdown | JSON，支持 公式、表格、OCR 提取
@@ -210,7 +210,7 @@ export class MineruParser {
           { headers: { Authorization: `Bearer ${token}` } },
         );
         console.log(result, '----------result----------');
-        items = result.extract_results ?? [];
+        items = result.extract_result ?? [];
       } catch (error) {
         if (error instanceof BadRequestException) throw error;
         const msg = error instanceof Error ? error.message : String(error);
@@ -219,7 +219,7 @@ export class MineruParser {
       await sleep(interval); // 每3秒轮询一次
 
       const item = items[0];
-      const state = item?.status ?? 'waiting';
+      const state = item?.state ?? 'waiting';
       if (state !== lastState) {
         // 状态改变了
         const progress = item?.extract_progress;
@@ -232,14 +232,14 @@ export class MineruParser {
         lastState = state;
       }
 
-      if (item?.status === 'done') {
+      if (item?.state === 'done') {
         if (!item.full_zip_url) {
           throw new BadRequestException('MinerU API 返回的解析结果为空');
         }
         return item.full_zip_url;
       }
 
-      if (item?.status === 'failed') {
+      if (item?.state === 'failed') {
         throw new BadRequestException('MinerU API 解析失败');
       }
     }

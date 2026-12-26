@@ -2,11 +2,16 @@
 import { Global, Module } from '@nestjs/common';
 import { RabbitMqService } from './rabbitmq.service';
 import { DocumentPipelinePublisher } from './document.pipeline.publisher';
+import { DocumentPipelineConsumer } from './document.pipeline.consumer';
 
 @Global()
 @Module({
   imports: [],
-  providers: [RabbitMqService, DocumentPipelinePublisher],
+  providers: [
+    RabbitMqService,
+    DocumentPipelinePublisher,
+    DocumentPipelineConsumer,
+  ],
   exports: [RabbitMqService, DocumentPipelinePublisher],
 })
 export class MqModule {}

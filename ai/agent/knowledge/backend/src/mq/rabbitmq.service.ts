@@ -23,7 +23,7 @@ import {
 // exchange key queue
 import {
   RAG_REINDEX_EXCHANGE,
-  REG_REINDEX_QUEUE,
+  RAG_REINDEX_QUEUE,
   RAG_RK_BY_IDS,
   RAG_RK_DELETE,
   SEARCH_INDEX_EXCHANGE,
@@ -36,19 +36,22 @@ import {
   KG_RK_DELETE,
 } from './mq.constants';
 
+export type MessageHandler = (msg: ConsumeMessage) => Promise<void> | void;
+
 @Injectable()
 export class RabbitMqService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(RabbitMqService.name);
   private readonly enabled: boolean;
   private connection: AmqpConnectionManager | null;
   private channel: ChannelWrapper | null;
+  private readonly handlers = new Map<string, MessageHandler>();
 
   constructor(private readonly config: ConfigService) {
     this.enabled =
       this.config.get<string>('RABBITMQ_ENABLED', 'true') !== 'false';
   }
 
-  async onModuleInit() {
+  onModuleInit() {
     if (!this.enabled) {
       this.logger.log('RabbitMQ 服务已禁用');
       return;
@@ -69,7 +72,7 @@ export class RabbitMqService implements OnModuleInit, OnModuleDestroy {
     );
     // 创建连接器
     this.connection = amqp.connect([url]);
-    this.connection.on('connect', (arg) => {
+    this.connection.on('connect', () => {
       this.logger.log('RabbitMQ 连接成功');
     });
     this.connection.on('connectFailed', (err) => {
@@ -106,10 +109,10 @@ export class RabbitMqService implements OnModuleInit, OnModuleDestroy {
     // 创建 topic 类型rag交换机
     await ch.assertExchange(RAG_REINDEX_EXCHANGE, 'topic', { durable: true });
     // 创建 rag.reindex.*  topic 交换机的队列
-    await ch.assertQueue(REG_REINDEX_QUEUE, { durable: true });
+    await ch.assertQueue(RAG_REINDEX_QUEUE, { durable: true });
     // 绑定对应路由键的队列到交换机上
-    await ch.bindQueue(REG_REINDEX_QUEUE, RAG_REINDEX_EXCHANGE, RAG_RK_BY_IDS);
-    await ch.bindQueue(REG_REINDEX_QUEUE, RAG_REINDEX_EXCHANGE, RAG_RK_DELETE);
+    await ch.bindQueue(RAG_REINDEX_QUEUE, RAG_REINDEX_EXCHANGE, RAG_RK_BY_IDS);
+    await ch.bindQueue(RAG_REINDEX_QUEUE, RAG_REINDEX_EXCHANGE, RAG_RK_DELETE);
 
     // elastic search 交换机
     await ch.assertExchange(SEARCH_INDEX_EXCHANGE, 'topic', { durable: true });
@@ -135,7 +138,35 @@ export class RabbitMqService implements OnModuleInit, OnModuleDestroy {
   }
 
   // 绑定消费者
-  private async bindConsumers(ch: ConfirmChannel) {}
+  private async bindConsumers(ch: ConfirmChannel) {
+    for (const [queue, handler] of this.handlers.entries()) {
+      await ch.consume(queue, (msg) => {
+        if (!msg) return;
+        // consume 的回调必须是 void，异步处理逻辑放到独立方法里
+        void this.handleMessage(ch, queue, handler, msg);
+      });
+      this.logger.log(`RabbitMQ 消费者绑定完成: ${queue}`);
+    }
+  }
+
+  // 处理单条消息：成功 ack，失败 nack
+  private async handleMessage(
+    ch: ConfirmChannel,
+    queue: string,
+    handler: MessageHandler,
+    msg: ConsumeMessage,
+  ) {
+    try {
+      await handler(msg);
+      // 手动确认消息
+      ch.ack(msg);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.error(`处理消息失败(queue=${queue}): ${message}`);
+      // 手动拒绝消息
+      ch.nack(msg, false, false);
+    }
+  }
 
   // 发布消息
   // mq 不止用于document 异步，还可以用于别的
@@ -165,5 +196,10 @@ export class RabbitMqService implements OnModuleInit, OnModuleDestroy {
       );
       return false;
     }
+  }
+
+  // 注册消息处理函数
+  registerHandler(queue: string, handler: MessageHandler) {
+    this.handlers.set(queue, handler);
   }
 }

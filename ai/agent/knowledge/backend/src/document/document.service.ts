@@ -110,24 +110,25 @@ export class DocumentService {
       this.logger.log(
         `RustFS 未启用，文件未上传到 RustFS: name=${originalFilename}`,
       );
-
-      const title = titleFromFilename(originalFilename);
-      // 双写
-      const created = await this.create(
-        {
-          title,
-          content: parsedContent,
-          categoryId: meta.categoryId,
-          teamId: meta.teamId,
-          tags: meta.tags,
-          remark: meta.remark,
-          // 是否公开
-          isPublic: meta.isPublic,
-          status: DocumentStatus.Draft,
-        },
-        actor,
-      );
     }
+
+    const title = titleFromFilename(originalFilename);
+    // 双写
+    const created = await this.create(
+      {
+        title,
+        content: parsedContent,
+        categoryId: meta.categoryId,
+        teamId: meta.teamId,
+        tags: meta.tags,
+        remark: meta.remark,
+        // 是否公开
+        isPublic: meta.isPublic,
+        status: DocumentStatus.Draft,
+      },
+      actor,
+    );
+    return { ...created, fileUrl };
   }
 
   async create(dto: CreateDocumentDto, actor: AuthUser) {
@@ -242,6 +243,7 @@ export class DocumentService {
         doc.status === DocumentStatus.Published // 已发布文档也可以打回重新审核
       ) {
         const saved = await this.reviewService.submitReview(id, actor);
+        return saved;
       }
     }
   }

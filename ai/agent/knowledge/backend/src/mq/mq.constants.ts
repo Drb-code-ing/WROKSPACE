@@ -10,7 +10,7 @@ export const SEARCH_INDEX_EXCHANGE = 'search.index.exchange';
 export const KG_GRAPH_EXCHANGE = 'kg.graph.exchange';
 
 // RAG 队列
-export const REG_REINDEX_QUEUE = 'kh_rag.reindex.queue';
+export const RAG_REINDEX_QUEUE = 'kh_rag.reindex.queue';
 // elastic search 队列
 export const SEARCH_INDEX_QUEUE = 'kh_search.index.queue';
 // 知识图谱队列
