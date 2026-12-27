@@ -63,6 +63,9 @@ export class DocumentEntity {
   @Column({ name: 'view_count', type: 'int', default: 0 })
   viewCount?: number;
 
+  @Column({ name: 'like_count', type: 'int', default: 0 })
+  likeCount?: number;
+
   @Column({ name: 'comment_count', type: 'int', default: 0 })
   commentCount?: number;
 

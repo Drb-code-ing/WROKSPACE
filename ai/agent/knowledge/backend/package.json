@@ -21,6 +21,10 @@
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1185.0",
+    "@elastic/elasticsearch": "^9.6.1",
+    "@langchain/core": "^1.5.7",
+    "@langchain/openai": "^1.9.1",
+    "@langchain/textsplitters": "^1.0.2",
     "@nestjs-modules/mailer": "^4.0.0",
     "@nestjs/common": "^11.0.1",
     "@nestjs/config": "^12.1.1",

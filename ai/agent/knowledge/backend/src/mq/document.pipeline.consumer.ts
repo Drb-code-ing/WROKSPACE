@@ -19,23 +19,14 @@ export class DocumentPipelineConsumer {
     private readonly orchestrator: PipelineOrchestrator,
   ) {
     // 注册消息队列 处理函数
-    this.rabbit.registerHandler(RAG_REINDEX_QUEUE, (msg) => {
-      this.handleRag(msg);
+    this.rabbit.registerHandler(RAG_REINDEX_QUEUE, async (msg) => {
       // 处理 rag index 消息
       const body = this.parseJson<ReindexMessage>(msg);
-      this.orchestrator.handleRagReindex(body.type, body.documentIds);
+      await this.orchestrator.handleRagReindex(body.type, body.documentIds);
     });
-    this.rabbit.registerHandler(SEARCH_INDEX_QUEUE, (msg) => {
-      this.handleSearch(msg);
-    });
-    this.rabbit.registerHandler(KG_GRAPH_QUEUE, (msg) => {
-      this.handleKg(msg);
-    });
+    this.rabbit.registerHandler(SEARCH_INDEX_QUEUE, async (msg) => {});
+    this.rabbit.registerHandler(KG_GRAPH_QUEUE, async (msg) => {});
   }
-
-  private async handleRag(msg: ConsumeMessage) {}
-  private async handleSearch(msg: ConsumeMessage) {}
-  private async handleKg(msg: ConsumeMessage) {}
 
   // 解析消息体 二进制 -> json 字符串
   // 从消息体中提取 json 字符串，解析为指定类型
